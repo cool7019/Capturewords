@@ -4,7 +4,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
-import android.speech.tts.TextToSpeech
+
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
@@ -17,7 +17,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.Fragment
 import java.time.LocalDate
 import java.time.YearMonth
-import java.util.Locale
+
 
 class HistoryFragment : Fragment() {
 
@@ -27,7 +27,7 @@ class HistoryFragment : Fragment() {
     private var tvMonth: TextView? = null
     private var weekContainer: LinearLayout? = null
     private var detailContainer: LinearLayout? = null
-    private var tts: TextToSpeech? = null
+
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
 
     private val colorMarkedBg: Int
@@ -50,11 +50,7 @@ class HistoryFragment : Fragment() {
         weekContainer = view.findViewById(R.id.weekContainer)
         detailContainer = view.findViewById(R.id.detailContainer)
 
-        tts = TextToSpeech(requireContext()) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale.US
-            }
-        }
+
 
         view.findViewById<TextView>(R.id.btnPrevMonth).setOnClickListener {
             ym = ym.minusMonths(1)
@@ -77,9 +73,7 @@ class HistoryFragment : Fragment() {
     }
 
     override fun onDestroyView() {
-        tts?.stop()
-        tts?.shutdown()
-        tts = null
+        Speaker.stop()
         super.onDestroyView()
     }
 
@@ -263,7 +257,7 @@ class HistoryFragment : Fragment() {
             tv.setOnClickListener {
                 WordCard.show(
                     requireContext(), r,
-                    { w -> tts?.speak(w, TextToSpeech.QUEUE_FLUSH, null, "cuoci") }
+                    { w -> Speaker.speak(requireContext(), w) }
                 ) {
                     WordStore.remove(selected.toString(), r.word)
                     render()

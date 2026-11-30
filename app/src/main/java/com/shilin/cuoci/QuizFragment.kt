@@ -1,7 +1,7 @@
 package com.shilin.cuoci
 
 import android.os.Bundle
-import android.speech.tts.TextToSpeech
+
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -10,7 +10,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.Fragment
-import java.util.Locale
+
 
 /**
  * 复习：按 Leitner 盒子排队（到期才出现），三档自评
@@ -37,7 +37,7 @@ class QuizFragment : Fragment() {
     private var btnSpeak: Button? = null
     private var judgeRow: LinearLayout? = null
 
-    private var tts: TextToSpeech? = null
+
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -59,11 +59,7 @@ class QuizFragment : Fragment() {
 
         ReviewStore.init(requireContext())
 
-        tts = TextToSpeech(requireContext()) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale.US
-            }
-        }
+
 
         btnShow?.setOnClickListener {
             if (judged) {
@@ -78,7 +74,7 @@ class QuizFragment : Fragment() {
 
         btnSpeak?.setOnClickListener {
             val w = queue.getOrNull(index)?.word ?: return@setOnClickListener
-            tts?.speak(w, TextToSpeech.QUEUE_FLUSH, null, "cuoci")
+            Speaker.speak(requireContext(), w)
         }
 
         view.findViewById<Button>(R.id.btnKnow).setOnClickListener {
@@ -109,9 +105,7 @@ class QuizFragment : Fragment() {
     }
 
     override fun onDestroyView() {
-        tts?.stop()
-        tts?.shutdown()
-        tts = null
+        Speaker.stop()
         super.onDestroyView()
     }
 

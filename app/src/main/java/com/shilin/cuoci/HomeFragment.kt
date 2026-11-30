@@ -4,7 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.speech.tts.TextToSpeech
+
 import android.provider.Settings
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -17,7 +17,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.Fragment
-import java.util.Locale
+
 
 class HomeFragment : Fragment() {
 
@@ -40,7 +40,7 @@ class HomeFragment : Fragment() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var lastKey = ""
-    private var tts: TextToSpeech? = null
+
     private var running = false
 
     private var selectMode = false
@@ -108,11 +108,7 @@ class HomeFragment : Fragment() {
         view.findViewById<TextView>(R.id.btnSelectAll).setOnClickListener { selectAll() }
         view.findViewById<TextView>(R.id.btnDeleteSelected).setOnClickListener { deleteSelected() }
 
-        tts = TextToSpeech(requireContext()) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale.US
-            }
-        }
+
 
         refresh()
     }
@@ -138,9 +134,7 @@ class HomeFragment : Fragment() {
 
     override fun onDestroyView() {
         stopRefresh()
-        tts?.stop()
-        tts?.shutdown()
-        tts = null
+        Speaker.stop()
         super.onDestroyView()
     }
 
@@ -325,7 +319,7 @@ class HomeFragment : Fragment() {
                 } else {
                     WordCard.show(
                         requireContext(), r,
-                        { w -> tts?.speak(w, TextToSpeech.QUEUE_FLUSH, null, "cuoci") }
+                        { w -> Speaker.speak(requireContext(), w) }
                     ) {
                         WordStore.remove(WordStore.todayKey(), r.word)
                         lastKey = ""

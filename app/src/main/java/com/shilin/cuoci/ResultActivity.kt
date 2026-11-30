@@ -106,7 +106,7 @@ class ResultActivity : AppCompatActivity() {
         head.setTextColor(0xFF888888.toInt())
         card.addView(head)
 
-        val hint = SentenceText.hint(this, "点句子看这句的译文（再点收起）· 长按句子出「拆骨」：主谓宾 / 断句 / 修饰 / 逐段直译")
+        val hint = SentenceText.hint(this, "默认英中逐句对照、一一对齐；点「只看英文」可先自测再点句看译文 · 长按句子出「拆骨」")
         card.addView(hint)
 
         val enBox = LinearLayout(this)

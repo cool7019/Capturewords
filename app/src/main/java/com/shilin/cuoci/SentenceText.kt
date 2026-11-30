@@ -21,8 +21,13 @@ import android.widget.Toast
  */
 object SentenceText {
 
-    /** 句末标点 + 后面跟大写字母或引号才算断句，避免把 Mr.、e.g. 切碎。 */
-    private val CUT = Regex("(?<=[.!?。！？])\\s+(?=[A-Z\"“（(a-z])")
+    /**
+     * 断句规则：
+     *   英文：句末标点 + 空格 + 后面是大写字母/引号/小写（避免把 Mr.、e.g. 切碎）；
+     *   中文：句号/感叹号/问号后面直接切（中文句号后面不会跟空格，也没有大小写可看）。
+     * v2.9.1 修复：以前只按英文规则切，中文整段被当成“一句”，导致每句英文都对上整段译文。
+     */
+    private val CUT = Regex("(?<=[.!?])\\s+(?=[A-Z\"“（(a-z])|(?<=[。！？])\\s*")
 
     fun split(text: String): List<String> {
         val t = text.trim().replace("\r\n", "\n")
@@ -58,7 +63,10 @@ object SentenceText {
     }
 
     /**
-     * 渲染逐句对照列表：每句英文一行，点一下浮出这句的中文，再点收起。
+     * 渲染逐句对照列表（v2.9.1 改版）：
+     *   - 顶部一个「英中对照 / 只看英文」切换，默认英中对照：每句英文下面紧跟它对应的中文，一一对齐；
+     *   - 「只看英文」模式隐藏全部译文，点某句才浮出这句的中文（自测用）；
+     *   - 选择记在本机，下次打开沿用。
      * @param words 需要整词加粗的错词，可为空
      * @param onBreak 长按某句时回调，用于弹拆骨卡；为 null 则不响应长按
      */
@@ -73,39 +81,53 @@ object SentenceText {
         val rows = pair(english, chinese)
         if (rows.isEmpty()) return
         val hasZh = chinese.trim().isNotEmpty() && rows.any { it.second.isNotEmpty() }
+        val showZh = !hasZh || bilingual(ctx)
+
+        if (hasZh) box.addView(modeSwitch(ctx, box, english, chinese, words, onBreak, showZh))
+
         for ((i, row) in rows.withIndex()) {
             val en = TextView(ctx)
             en.text = if (words.isEmpty()) row.first else WordHighlight.build(row.first, words)
             en.textSize = 18f
             en.setTextColor(SkinManager.textMain(ctx))
             en.setLineSpacing(dp(ctx, 8).toFloat(), 1f)
-            en.setPadding(0, dp(ctx, 7), 0, dp(ctx, 7))
+            en.setPadding(0, dp(ctx, 7), 0, dp(ctx, if (showZh) 2 else 7))
             // 注意：这里不能设 textIsSelectable=true，可选文本会吃掉点击事件，
             // 导致“点句子看译文”失效；整篇复制走底部的「复制全文」。
             en.isClickable = true
             box.addView(en)
 
-            val zh: TextView? = if (hasZh) {
+            // 中文行：左侧一道主色竖条，标明“这句译文属于上面那句英文”
+            val zhWrap: LinearLayout? = if (hasZh) {
+                val wrap = LinearLayout(ctx)
+                wrap.orientation = LinearLayout.HORIZONTAL
+                wrap.setPadding(0, 0, 0, dp(ctx, if (showZh) 10 else 2))
+                val bar = View(ctx)
+                bar.setBackgroundColor(SkinManager.brand(ctx))
+                bar.layoutParams = LinearLayout.LayoutParams(dp(ctx, 3), LinearLayout.LayoutParams.MATCH_PARENT)
+                wrap.addView(bar)
                 val z = TextView(ctx)
                 z.text = if (row.second.isEmpty()) "（这句模型没给对应译文）" else row.second
                 z.textSize = 16f
                 z.setTextColor(SkinManager.textSub(ctx))
                 z.setLineSpacing(dp(ctx, 6).toFloat(), 1f)
-                z.setPadding(dp(ctx, 10), dp(ctx, 2), 0, dp(ctx, 10))
-                z.visibility = View.GONE
-                box.addView(z)
-                z
+                z.setPadding(dp(ctx, 10), dp(ctx, 2), 0, dp(ctx, 2))
+                z.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                wrap.addView(z)
+                wrap.visibility = if (showZh) View.VISIBLE else View.GONE
+                box.addView(wrap)
+                wrap
             } else {
                 null
             }
 
             // 有译文：点句子开合译文；没译文：点句子直接拆骨
             en.setOnClickListener {
-                if (zh != null) {
-                    val showing = zh.visibility == View.VISIBLE
-                    zh.visibility = if (showing) View.GONE else View.VISIBLE
-                    // 点开译文时给英文一点浅色底，避免看了中文找不到对应句
-                    en.setBackgroundColor(if (showing) 0x00000000 else tint(SkinManager.brand(ctx)))
+                if (zhWrap != null) {
+                    val showing = zhWrap.visibility == View.VISIBLE
+                    zhWrap.visibility = if (showing) View.GONE else View.VISIBLE
+                    // 只看英文模式下点开译文时给英文一点浅色底，避免看了中文找不到对应句
+                    en.setBackgroundColor(if (showing || showZh) 0x00000000 else tint(SkinManager.brand(ctx)))
                 } else {
                     onBreak?.invoke(row.first)
                 }
@@ -124,6 +146,52 @@ object SentenceText {
                 box.addView(line)
             }
         }
+    }
+
+    private const val PREF_VIEW = "sentence_view"
+
+    /** true = 英中对照（默认），false = 只看英文 */
+    private fun bilingual(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREF_VIEW, Context.MODE_PRIVATE).getBoolean("bilingual", true)
+
+    /** 顶部切换条：两个胶囊按钮，点哪个就按哪个模式重绘整块 */
+    private fun modeSwitch(
+        ctx: Context,
+        box: LinearLayout,
+        english: String,
+        chinese: String,
+        words: List<String>,
+        onBreak: ((String) -> Unit)?,
+        showZh: Boolean
+    ): View {
+        val row = LinearLayout(ctx)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.setPadding(0, dp(ctx, 2), 0, dp(ctx, 8))
+        row.gravity = Gravity.CENTER_VERTICAL
+
+        fun chip(label: String, on: Boolean, pick: () -> Unit): TextView {
+            val tv = TextView(ctx)
+            tv.text = label
+            tv.textSize = 13f
+            tv.setTextColor(if (on) 0xFFFFFFFF.toInt() else SkinManager.textSub(ctx))
+            tv.setBackgroundColor(if (on) SkinManager.brand(ctx) else SkinManager.line(ctx))
+            tv.setPadding(dp(ctx, 12), dp(ctx, 5), dp(ctx, 12), dp(ctx, 5))
+            tv.setOnClickListener { pick() }
+            return tv
+        }
+
+        row.addView(chip("英中对照", showZh) {
+            ctx.getSharedPreferences(PREF_VIEW, Context.MODE_PRIVATE).edit().putBoolean("bilingual", true).apply()
+            box.removeAllViews(); renderRows(ctx, box, english, chinese, words, onBreak)
+        })
+        val gap = View(ctx)
+        gap.layoutParams = LinearLayout.LayoutParams(dp(ctx, 8), 1)
+        row.addView(gap)
+        row.addView(chip("只看英文", !showZh) {
+            ctx.getSharedPreferences(PREF_VIEW, Context.MODE_PRIVATE).edit().putBoolean("bilingual", false).apply()
+            box.removeAllViews(); renderRows(ctx, box, english, chinese, words, onBreak)
+        })
+        return row
     }
 
     /** 提示条：告诉用户这一块能点、能长按。 */
