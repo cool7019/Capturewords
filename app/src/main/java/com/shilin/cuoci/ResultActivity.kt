@@ -20,13 +20,22 @@ class ResultActivity : AppCompatActivity() {
     companion object {
         /** 生成结果放这里，避免用 Intent 传大对象。 */
         var parts: List<EssayGenerator.Part> = emptyList()
+
+        /** 这批短文是哪一档（普通 / 四级 / 六级），用于标题。 */
+        var levelLabel: String = ""
+
+        fun open(activity: Context, list: List<EssayGenerator.Part>, level: Int) {
+            parts = list
+            levelLabel = EssayGenerator.levelName(level)
+            activity.startActivity(Intent(activity, ResultActivity::class.java))
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         SkinManager.apply(this, true)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_result)
-        title = "今日短文"
+        title = if (levelLabel.isEmpty()) "今日短文" else "今日短文 · " + levelLabel
 
         val container = findViewById<LinearLayout>(R.id.resultContainer)
         val tvSummary = findViewById<TextView>(R.id.tvSummary)
@@ -38,11 +47,12 @@ class ResultActivity : AppCompatActivity() {
 
         val totalWords = parts.sumOf { it.words.size }
         val missingAll = parts.flatMap { it.missing }
+        val lvText = if (levelLabel.isEmpty()) "" else levelLabel + "短文 · "
         if (missingAll.isEmpty()) {
-            tvSummary.text = "共 " + totalWords + " 个错词，分 " + parts.size + " 组 · ✅ 全部包含"
+            tvSummary.text = lvText + "共 " + totalWords + " 个错词，分 " + parts.size + " 组 · ✅ 全部包含"
             tvSummary.setTextColor(0xFF1B7F28.toInt())
         } else {
-            tvSummary.text = "共 " + totalWords + " 个错词，分 " + parts.size + " 组 · ⚠️ 未包含：" + missingAll.joinToString(", ")
+            tvSummary.text = lvText + "共 " + totalWords + " 个错词，分 " + parts.size + " 组 · ⚠️ 未包含：" + missingAll.joinToString(", ")
             tvSummary.setTextColor(0xFFB3261E.toInt())
         }
 
@@ -68,7 +78,9 @@ class ResultActivity : AppCompatActivity() {
     /** 拼出用于分享/复制的完整文本。 */
     private fun buildFullText(): String {
         val sb = StringBuilder()
-        sb.append("【错词捕手 · ").append(WordStore.todayKey()).append("】\n\n")
+        sb.append("【错词捕手 · ").append(WordStore.todayKey())
+        if (levelLabel.isNotEmpty()) sb.append(" · ").append(levelLabel).append("短文")
+        sb.append("】\n\n")
         val allWords = parts.flatMap { it.words }
         sb.append("今日错词（").append(allWords.size).append("）：")
             .append(allWords.joinToString("、")).append("\n")
@@ -90,41 +102,19 @@ class ResultActivity : AppCompatActivity() {
 
         val head = TextView(this)
         head.text = "短文 " + no + " · " + p.words.size + " 个词"
-        head.textSize = 13f
+        head.textSize = 14f
         head.setTextColor(0xFF888888.toInt())
         card.addView(head)
 
-        val en = TextView(this)
-        en.text = highlight(p.english, p.words)
-        en.textSize = 16f
-        en.setTextColor(0xFF1A1A1A.toInt())
-        en.setLineSpacing(10f, 1f)
-        en.setTextIsSelectable(true)
-        en.setPadding(0, 8, 0, 8)
-        card.addView(en)
+        val hint = SentenceText.hint(this, "点句子看这句的译文（再点收起）· 长按句子出「拆骨」：主谓宾 / 断句 / 修饰 / 逐段直译")
+        card.addView(hint)
 
-        val btn = Button(this)
-        btn.text = "显示翻译"
-        btn.textSize = 13f
-        card.addView(btn)
-
-        val zh = TextView(this)
-        zh.text = if (p.chinese.isEmpty()) "（没有返回译文）" else p.chinese
-        zh.textSize = 14f
-        zh.setTextColor(0xFF555555.toInt())
-        zh.setLineSpacing(8f, 1f)
-        zh.setPadding(0, 8, 0, 8)
-        zh.visibility = View.GONE
-        card.addView(zh)
-
-        btn.setOnClickListener {
-            if (zh.visibility == View.GONE) {
-                zh.visibility = View.VISIBLE
-                btn.text = "隐藏翻译"
-            } else {
-                zh.visibility = View.GONE
-                btn.text = "显示翻译"
-            }
+        val enBox = LinearLayout(this)
+        enBox.orientation = LinearLayout.VERTICAL
+        enBox.setPadding(0, 0, 0, dp(6))
+        card.addView(enBox)
+        SentenceText.renderRows(this, enBox, p.english, p.chinese, p.words) { one ->
+            SentenceText.showBreakdown(this, one)
         }
 
         val divider = View(this)
@@ -137,23 +127,9 @@ class ResultActivity : AppCompatActivity() {
         return card
     }
 
-    /** 把短文里的错词（含词形变化）加粗。 */
-    private fun highlight(text: String, words: List<String>): CharSequence {
-        val ss = SpannableString(text)
-        val lower = text.lowercase()
-        for (w in words) {
-            val root = EssayGenerator.stem(w)
-            if (root.isEmpty()) continue
-            var idx = lower.indexOf(root)
-            while (idx >= 0) {
-                ss.setSpan(
-                    StyleSpan(android.graphics.Typeface.BOLD),
-                    idx, idx + root.length,
-                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
-                idx = lower.indexOf(root, idx + root.length)
-            }
-        }
-        return ss
-    }
+    /** 把短文里的错词（含词形变化）整词加粗。 */
+    private fun highlight(text: String, words: List<String>): CharSequence =
+        WordHighlight.build(text, words)
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 }

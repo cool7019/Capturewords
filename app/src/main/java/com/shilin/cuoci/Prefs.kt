@@ -14,10 +14,50 @@ object Prefs {
         sp(ctx).edit().putString(KEY_API, key.trim()).apply()
     }
 
+    // ---------- AI 服务商 ----------
+    // 0 = DeepSeek，1 = 腾讯混元（Hy4 / TokenHub）。默认走混元 hy4-flash
+    fun provider(ctx: Context): Int = sp(ctx).getInt("ai_provider", Ai.PROVIDER_HUNYUAN)
+
+    fun setProvider(ctx: Context, p: Int) {
+        sp(ctx).edit().putInt("ai_provider", p).apply()
+    }
+
+    private const val KEY_HUNYUAN = "hunyuan_key"
+
+    fun hunyuanKey(ctx: Context): String = sp(ctx).getString(KEY_HUNYUAN, "") ?: ""
+
+    fun setHunyuanKey(ctx: Context, key: String) {
+        sp(ctx).edit().putString(KEY_HUNYUAN, key.trim()).apply()
+    }
+
+    fun hunyuanModel(ctx: Context): String {
+        val m = sp(ctx).getString("hunyuan_model", "") ?: ""
+        return if (m.isBlank()) Ai.HY_MODEL_DEFAULT else m
+    }
+
+    fun setHunyuanModel(ctx: Context, m: String) {
+        sp(ctx).edit().putString("hunyuan_model", m.trim()).apply()
+    }
+
     fun skin(ctx: Context): Int = sp(ctx).getInt("skin", 0)
 
     fun setSkin(ctx: Context, s: Int) {
         sp(ctx).edit().putInt("skin", s).apply()
+    }
+
+    // 例句难度档：普通 / 四级 / 六级（默认四级）
+    fun sentenceLevel(ctx: Context): Int =
+        sp(ctx).getInt("sentence_level", SentenceGenerator.LEVEL_CET4)
+
+    fun setSentenceLevel(ctx: Context, lv: Int) {
+        sp(ctx).edit().putInt("sentence_level", lv).apply()
+    }
+
+    // 短文难度档：普通 / 四级 / 六级（默认四级），记住上次选择
+    fun essayLevel(ctx: Context): Int = sp(ctx).getInt("essay_level", EssayGenerator.LEVEL_CET4)
+
+    fun setEssayLevel(ctx: Context, lv: Int) {
+        sp(ctx).edit().putInt("essay_level", lv).apply()
     }
 
     fun tipDay(ctx: Context): String = sp(ctx).getString("tip_day", "") ?: ""
@@ -61,5 +101,37 @@ object Prefs {
 
     fun setSynonym(ctx: Context, word: String, v: String) {
         sp(ctx).edit().putString("syn_" + word.lowercase(), v).apply()
+    }
+
+    // 每个词的派生词缓存（同上，只查一次）
+    fun derive(ctx: Context, word: String): String =
+        sp(ctx).getString("der_" + word.lowercase(), "") ?: ""
+
+    fun setDerive(ctx: Context, word: String, v: String) {
+        sp(ctx).edit().putString("der_" + word.lowercase(), v).apply()
+    }
+
+    // 阅读套题：难度（四级/六级）与题型（长篇/仔细/都要），记住上次选择
+    fun examLevel(ctx: Context): Int = sp(ctx).getInt("exam_level", ExamGen.LV4)
+
+    fun setExamLevel(ctx: Context, lv: Int) {
+        sp(ctx).edit().putInt("exam_level", lv).apply()
+    }
+
+    fun examType(ctx: Context): Int = sp(ctx).getInt("exam_type", ExamGen.TYPE_BOTH)
+
+    fun setExamType(ctx: Context, t: Int) {
+        sp(ctx).edit().putInt("exam_type", t).apply()
+    }
+
+    // 不背单词侧的学习进度（屏幕抓取或手动填），只作参考
+    fun extLearned(ctx: Context): Int = sp(ctx).getInt("ext_learned", 0)
+
+    fun extDay(ctx: Context): String = sp(ctx).getString("ext_day", "") ?: ""
+
+    fun extSrc(ctx: Context): String = sp(ctx).getString("ext_src", "") ?: ""
+
+    fun setExt(ctx: Context, n: Int, day: String, src: String) {
+        sp(ctx).edit().putInt("ext_learned", n).putString("ext_day", day).putString("ext_src", src).apply()
     }
 }

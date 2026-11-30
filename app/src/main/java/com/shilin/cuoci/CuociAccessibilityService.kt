@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -58,6 +59,8 @@ class CuociAccessibilityService : AccessibilityService() {
     private var lastWord = ""
     private var studyStartAt = 0L
     private var lastSeenAt = 0L
+    /** 上一次确实收到「不背单词」事件的时间。用于让轮询在别的 App 里彻底空转退出。 */
+    private var lastTargetAt = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -78,6 +81,14 @@ class CuociAccessibilityService : AccessibilityService() {
         val pkg = event.packageName?.toString() ?: return
         if (pkg != TARGET_PKG) return
         eventCount++
+        lastTargetAt = SystemClock.uptimeMillis()
+        try {
+            val texts = ArrayList<String>()
+            event.text?.forEach { s -> if (s != null && s.isNotEmpty()) texts.add(s.toString()) }
+            if (texts.isNotEmpty()) ProgressSync.scan(this, texts)
+        } catch (e: Exception) {
+            // 抓不到就抓不到，不影响主流程
+        }
 
         val type = event.eventType
         if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
@@ -150,6 +161,12 @@ class CuociAccessibilityService : AccessibilityService() {
 
         var root = rootInActiveWindow
         if (root == null || root.packageName?.toString() != TARGET_PKG) {
+            // 性能闸门：不在「不背单词」里就直接放弃。以前每 350ms 都枚举 windows 取 root，
+            // 等于每 350ms 跨进程读一次前台 App 的整棵界面树 —— 这是本 App 里输入/删字卡顿的元凶。
+            if (SystemClock.uptimeMillis() - lastTargetAt > 3000L) {
+                if (root != null) root.recycle()
+                return
+            }
             var found: AccessibilityNodeInfo? = null
             try {
                 for (w in windows) {
@@ -190,6 +207,10 @@ class CuociAccessibilityService : AccessibilityService() {
             val learnStatus = textOfId(root, "tv_learn_status")
             val learned = learnStatus.substringBefore('/').trim().toIntOrNull()
             if (learned != null) PetStore.onLearnedCount(learned)
+            try {
+                ProgressSync.scan(this, listOf(learnStatus))
+            } catch (e: Exception) {
+            }
             val hasOptions = nodeById(root, "ll_selectItem_1") != null
             val selCount = countSelectedRows(root)
             val hasNext = nodeById(root, "bt_nextWord") != null
@@ -286,6 +307,12 @@ class CuociAccessibilityService : AccessibilityService() {
     fun dumpToLog() {
         var root = rootInActiveWindow
         if (root == null || root.packageName?.toString() != TARGET_PKG) {
+            // 性能闸门：不在「不背单词」里就直接放弃。以前每 350ms 都枚举 windows 取 root，
+            // 等于每 350ms 跨进程读一次前台 App 的整棵界面树 —— 这是本 App 里输入/删字卡顿的元凶。
+            if (SystemClock.uptimeMillis() - lastTargetAt > 3000L) {
+                if (root != null) root.recycle()
+                return
+            }
             var found: AccessibilityNodeInfo? = null
             try {
                 for (w in windows) {

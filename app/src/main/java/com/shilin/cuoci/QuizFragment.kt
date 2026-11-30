@@ -13,13 +13,19 @@ import androidx.fragment.app.Fragment
 import java.util.Locale
 
 /**
- * 复习自测：看单词回忆意思，再自评「记住了 / 没记住」。
+ * 复习：按 Leitner 盒子排队（到期才出现），三档自评
+ * 「不认识 / 模糊 / 认识」，结果写进 ReviewStore，用来算掌握度和下次复习时间。
  */
 class QuizFragment : Fragment() {
 
+    /** 一次最多复习多少个，防止队列太长没耐心做完 */
+    private val SESSION_MAX = 20
+
     private var queue: List<WordStore.Rec> = emptyList()
     private var index = 0
-    private var known = 0
+    private var judged = false
+    private var knowCount = 0
+    private var fuzzyCount = 0
     private val forgotList = ArrayList<WordStore.Rec>()
 
     private var tvWord: TextView? = null
@@ -51,13 +57,24 @@ class QuizFragment : Fragment() {
         btnSpeak = view.findViewById(R.id.btnSpeak)
         judgeRow = view.findViewById(R.id.judgeRow)
 
+        ReviewStore.init(requireContext())
+
         tts = TextToSpeech(requireContext()) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 tts?.language = Locale.US
             }
         }
 
-        btnShow?.setOnClickListener { revealMeaning() }
+        btnShow?.setOnClickListener {
+            if (judged) {
+                // 判定完、看完释义，进入下一个词
+                index++
+                showCurrent()
+            } else {
+                // 没判定就想看释义：只翻释义，不算判分，判分按钮保留
+                revealMeaningOnly()
+            }
+        }
 
         btnSpeak?.setOnClickListener {
             val w = queue.getOrNull(index)?.word ?: return@setOnClickListener
@@ -65,15 +82,22 @@ class QuizFragment : Fragment() {
         }
 
         view.findViewById<Button>(R.id.btnKnow).setOnClickListener {
-            known++
-            index++
-            showCurrent()
+            judge(ReviewStore.Q_KNOW)
+            knowCount++
+            afterJudge()
+        }
+
+        view.findViewById<Button>(R.id.btnFuzzy).setOnClickListener {
+            judge(ReviewStore.Q_FUZZY)
+            fuzzyCount++
+            afterJudge()
         }
 
         view.findViewById<Button>(R.id.btnForgot).setOnClickListener {
-            queue.getOrNull(index)?.let { forgotList.add(it) }
-            index++
-            showCurrent()
+            val r = queue.getOrNull(index)
+            if (r != null) forgotList.add(r)
+            judge(ReviewStore.Q_FAIL)
+            afterJudge()
         }
 
         load()
@@ -91,23 +115,35 @@ class QuizFragment : Fragment() {
         super.onDestroyView()
     }
 
+    private fun judge(q: Int) {
+        val r = queue.getOrNull(index) ?: return
+        ReviewStore.record(r.word, q)
+    }
+
     private fun load() {
-        val today = WordStore.today()
-        queue = if (today.isNotEmpty()) {
-            today
+        val all = WordStore.allStats()
+        val due = ReviewStore.dueWords(all)
+
+        // 先复习到期的（含从没复习过的新错词），没有到期的才拿今天的词加练
+        queue = if (due.isNotEmpty()) {
+            due.take(SESSION_MAX).map {
+                WordStore.Rec(it.word, "到期复习", it.lastTime, it.phonetic, it.meaning)
+            }
         } else {
-            val days = WordStore.days()
-            if (days.isEmpty()) emptyList() else WordStore.of(days[0])
+            WordStore.today()
         }
+
         index = 0
-        known = 0
+        knowCount = 0
+        fuzzyCount = 0
         forgotList.clear()
 
         if (queue.isEmpty()) {
-            tvWord?.text = "还没有可复习的词"
+            tvWord?.text = "今天没有该复习的词"
             tvPhonetic?.text = ""
             tvMeaning?.visibility = View.GONE
-            tvHint?.text = "先去「不背单词」背几个词吧"
+            tvHint?.text = if (all.isEmpty())
+                "先去「不背单词」背几个词吧" else "去背新的错词，或明天再来"
             judgeRow?.visibility = View.GONE
             btnShow?.visibility = View.GONE
             btnSpeak?.visibility = View.GONE
@@ -126,28 +162,51 @@ class QuizFragment : Fragment() {
             return
         }
         val r = queue[index]
+        judged = false
         tvWord?.text = r.word
         tvPhonetic?.text = r.phonetic
         tvMeaning?.text = if (r.meaning.isEmpty()) "（这个词没抓到释义）" else r.meaning
         tvMeaning?.visibility = View.GONE
         tvHint?.visibility = View.VISIBLE
-        tvHint?.text = "先回忆意思，再点下面的按钮"
-        judgeRow?.visibility = View.GONE
-        btnShow?.visibility = View.VISIBLE
-        tvProgress?.text = (index + 1).toString() + " / " + queue.size
+        tvHint?.text = "认不认识这个词？直接选 不认识 / 模糊 / 认识"
+        // 一上来就给三档判定，不用先点「看释义」——自评要在看到中文之前做，否则等于抄答案
+        judgeRow?.visibility = View.VISIBLE
+        btnShow?.text = "下一个 ›"
+        btnShow?.visibility = View.GONE
+        btnSpeak?.visibility = View.VISIBLE
+
+        val total = WordStore.allStats().size
+        tvProgress?.text = (index + 1).toString() + " / " + queue.size +
+            " · 已掌握 " + ReviewStore.masteredCount() + "/" + total
     }
 
-    private fun revealMeaning() {
+    /** 只看释义、不算判分：判分按钮留着，适合“实在想不起来但不想判成不认识”的犹豫场景。 */
+    private fun revealMeaningOnly() {
         tvMeaning?.visibility = View.VISIBLE
-        tvHint?.visibility = View.GONE
-        judgeRow?.visibility = View.VISIBLE
-        btnShow?.visibility = View.GONE
+        tvHint?.visibility = View.VISIBLE
+        tvHint?.text = "先看清楚释义，再选 不认识 / 模糊 / 认识"
+    }
+
+    /** 判完之后再把释义亮出来对答案，然后出现「下一个」。 */
+    private fun afterJudge() {
+        judged = true
+        tvMeaning?.visibility = View.VISIBLE
+        tvHint?.visibility = View.VISIBLE
+        tvHint?.text = "对一下释义。记住那个说不出来的地方，下一个。"
+        judgeRow?.visibility = View.GONE
+        btnSpeak?.visibility = View.GONE
+        btnShow?.text = if (index + 1 >= queue.size) "看这轮结果 ›" else "下一个 ›"
+        btnShow?.visibility = View.VISIBLE
     }
 
     private fun finishQuiz() {
         val total = queue.size
         val forgotCount = forgotList.size
-        val msg = "这轮共 " + total + " 个词\n\n记住了 " + known + " 个，没记住 " + forgotCount + " 个"
+        val all = WordStore.allStats().size
+        val msg = "这轮共 " + total + " 个词\n\n" +
+            "认识 " + knowCount + " 个 · 模糊 " + fuzzyCount + " 个 · 不认识 " + forgotCount + " 个\n" +
+            "已掌握 " + ReviewStore.masteredCount() + " / " + all + " 个词\n\n" +
+            "「认识」会拉长下次复习间隔（1→3→7→15→30 天），连续 5 次认识自动算已掌握。"
 
         if (!isAdded) return
 
@@ -156,17 +215,17 @@ class QuizFragment : Fragment() {
             .setMessage(msg)
 
         if (forgotCount > 0) {
-            builder.setPositiveButton("再复习没记住的（" + forgotCount + "）") { _, _ ->
+            builder.setPositiveButton("再练没记住的（" + forgotCount + "）") { _, _ ->
                 queue = ArrayList(forgotList)
                 index = 0
-                known = 0
+                knowCount = 0
+                fuzzyCount = 0
                 forgotList.clear()
                 showCurrent()
             }
         } else {
             builder.setPositiveButton("很好，全记住了") { _, _ ->
-                index = 0
-                showCurrent()
+                load()
             }
         }
 

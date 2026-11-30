@@ -9,6 +9,7 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -60,6 +61,12 @@ class PetActivity : AppCompatActivity() {
         tvEmoji.setOnClickListener { bounce() }
 
         btnSend.setOnClickListener { send() }
+        etMsg.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEND) {
+                send()
+                true
+            } else false
+        }
 
         refreshPet()
         startBreath()
@@ -107,7 +114,10 @@ class PetActivity : AppCompatActivity() {
         if (history.isEmpty()) {
             greet()
         } else {
-            for ((isUser, text) in history) addBubble(isUser, text)
+            // 只画最近 24 条：气泡太多时每次重排都要量全部子 View，输入框一变就卡
+            val start = maxOf(0, history.size - 24)
+            if (start > 0) addBubble(false, "…更早的 " + start + " 条已收起")
+            for (i in start until history.size) addBubble(history[i].first, history[i].second)
         }
         maybeShowTip()
     }
@@ -144,9 +154,8 @@ class PetActivity : AppCompatActivity() {
         val text = etMsg.text.toString().trim()
         if (text.isEmpty()) return
 
-        val key = Prefs.apiKey(this)
-        if (key.isEmpty()) {
-            Toast.makeText(this, "先去设置里填 DeepSeek API Key", Toast.LENGTH_LONG).show()
+        if (!Ai.available(this)) {
+            Toast.makeText(this, "先去设置里配置 AI（DeepSeek 或 腾讯混元）", Toast.LENGTH_LONG).show()
             return
         }
 
@@ -172,7 +181,7 @@ class PetActivity : AppCompatActivity() {
             var reply: String
             try {
                 reply = PetChat.reply(
-                    key,
+                    this@PetActivity,
                     PetStore.displayName(),
                     PetStore.level(),
                     todayWords,

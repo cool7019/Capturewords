@@ -152,12 +152,13 @@
 
     <style name="Widget.OutlineButton" parent="Widget.MaterialComponents.Button.OutlinedButton">
         <item name="cornerRadius">?attr/btnCorner</item>
-        <item name="strokeWidth">?attr/btnStroke</item>
-        <item name="strokeColor">?attr/lineColor</item>
-        <item name="strokeColor">?attr/lineColor</item>
+        <item name="strokeWidth">1dp</item>
+        <item name="strokeColor">?attr/textTertiary</item>
         <item name="android:textColor">?attr/textMain</item>
         <item name="android:textSize">14sp</item>
-    </style>    <!-- ========== 暗夜紫（深色） ========== -->
+        <item name="android:paddingTop">11dp</item>
+        <item name="android:paddingBottom">11dp</item>
+    </style>
     <style name="Theme.CaptureWords.Dark">
         <item name="colorPrimary">@color/d_brand</item>
         <item name="colorPrimaryVariant">@color/d_brand_dark</item>

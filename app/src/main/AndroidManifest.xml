@@ -45,6 +45,13 @@
             android:theme="@style/Theme.CaptureWords.Sub" />
 
         <activity
+            android:name=".ReportActivity"
+            android:exported="false"
+            android:label="学习周报"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.CaptureWords.Sub" />
+
+        <activity
             android:name=".TransferActivity"
             android:exported="false"
             android:label="局域网互传"
@@ -66,9 +73,37 @@
             android:theme="@style/Theme.CaptureWords.Sub" />
 
         <activity
+            android:name=".ExamActivity"
+            android:exported="false"
+            android:label="四六级阅读套题"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.CaptureWords.Sub" />
+
+        <activity
             android:name=".ResultActivity"
             android:exported="false"
             android:label="今日短文"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.CaptureWords.Sub" />
+
+        <activity
+            android:name=".StatisticsActivity"
+            android:exported="false"
+            android:label="错词统计"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.CaptureWords.Sub" />
+
+        <activity
+            android:name=".SentenceActivity"
+            android:exported="false"
+            android:label="高频错词例句"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.CaptureWords.Sub" />
+
+        <activity
+            android:name=".SentenceHistoryActivity"
+            android:exported="false"
+            android:label="生成记录"
             android:parentActivityName=".MainActivity"
             android:theme="@style/Theme.CaptureWords.Sub" />
 

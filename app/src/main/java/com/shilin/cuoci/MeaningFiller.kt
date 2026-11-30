@@ -2,20 +2,15 @@ package com.shilin.cuoci
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
- * 用 DeepSeek 批量补全单词的音标和中文释义。
+ * 用 AI 批量补全单词的音标和中文释义。
  */
 object MeaningFiller {
 
-    private const val API_URL = "https://api.deepseek.com/chat/completions"
-
     class Item(val word: String, val phonetic: String, val meaning: String)
 
-    fun fill(apiKey: String, words: List<String>): List<Item> {
+    fun fill(ctx: android.content.Context, words: List<String>): List<Item> {
         if (words.isEmpty()) return emptyList()
 
         // 先查本地词库，命中就不花钱了
@@ -31,14 +26,20 @@ object MeaningFiller {
         }
 
         // 本地没有的才交给 AI
-        if (need.isNotEmpty() && apiKey.isNotEmpty()) {
-            out.addAll(aiFill(apiKey, need))
+        if (need.isNotEmpty() && Ai.available(ctx)) {
+            out.addAll(aiFill(ctx, need))
         }
         return out
     }
 
-    private fun aiFill(apiKey: String, words: List<String>): List<Item> {
-        val resp = post(apiKey, buildPrompt(words), words.size)
+    private fun aiFill(ctx: android.content.Context, words: List<String>): List<Item> {
+        val resp = Ai.chat(
+            ctx, null, buildPrompt(words),
+            // 每个词约 45 token（音标+释义），加一点余量
+            maxTokens = minOf(150 + words.size * 45, 1400),
+            temperature = 0.3,
+            readTimeout = 90000
+        )
         return parse(resp)
     }
 
@@ -52,41 +53,6 @@ object MeaningFiller {
         sb.append("单词列表：")
         sb.append(words.joinToString(", "))
         return sb.toString()
-    }
-
-    private fun post(apiKey: String, userPrompt: String, wordCount: Int): String {
-        val conn = URL(API_URL).openConnection() as HttpURLConnection
-        conn.requestMethod = "POST"
-        conn.connectTimeout = 20000
-        conn.readTimeout = 90000
-        conn.doOutput = true
-        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        conn.setRequestProperty("Authorization", "Bearer " + apiKey)
-
-        val body = JSONObject()
-        body.put("model", "deepseek-chat")
-        body.put("stream", false)
-        body.put("temperature", 0.3)
-        // 每个词约 45 token（音标+释义），加一点余量
-        body.put("max_tokens", minOf(150 + wordCount * 45, 1400))
-        val msgs = JSONArray()
-        msgs.put(JSONObject().put("role", "user").put("content", userPrompt))
-        body.put("messages", msgs)
-
-        val writer = OutputStreamWriter(conn.outputStream, Charsets.UTF_8)
-        writer.write(body.toString())
-        writer.flush()
-        writer.close()
-
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-        if (code !in 200..299) throw RuntimeException("HTTP " + code + "：" + text.take(200))
-
-        val root = JSONObject(text)
-        val choices = root.getJSONArray("choices")
-        if (choices.length() == 0) throw RuntimeException("返回里没有内容")
-        return choices.getJSONObject(0).getJSONObject("message").optString("content", "")
     }
 
     private fun parse(content: String): List<Item> {

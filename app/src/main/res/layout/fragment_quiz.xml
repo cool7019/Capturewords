@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@android:color/transparent"
@@ -63,7 +64,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
             android:gravity="center"
-            android:text="先回忆意思，再点下面的按钮"
+            android:text="认不认识这个词？直接选 不认识 / 模糊 / 认识"
             android:textColor="?attr/textTertiary"
             android:textSize="13sp" />
     </LinearLayout>
@@ -74,7 +75,8 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
-        android:text="看释义" />
+        android:text="下一个 ›"
+        android:visibility="gone" />
 
     <Button
         android:id="@+id/btnSpeak"
@@ -97,18 +99,47 @@
             style="@style/Widget.OutlineButton"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginRight="6dp"
+            android:layout_marginRight="5dp"
             android:layout_weight="1"
-            android:text="没记住" />
+            android:minWidth="0dp"
+            android:minHeight="46dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            android:text="不认识"
+            android:textSize="14sp"
+            app:strokeColor="#88959AA6"
+            app:strokeWidth="1dp" />
+
+        <Button
+            android:id="@+id/btnFuzzy"
+            style="@style/Widget.OutlineButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="3dp"
+            android:layout_marginRight="3dp"
+            android:layout_weight="1"
+            android:minWidth="0dp"
+            android:minHeight="46dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            android:text="模糊"
+            android:textSize="14sp"
+            app:strokeColor="#88959AA6"
+            app:strokeWidth="1dp" />
 
         <Button
             android:id="@+id/btnKnow"
             style="@style/Widget.BrandButton"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginLeft="6dp"
+            android:layout_marginLeft="5dp"
             android:layout_weight="1"
-            android:text="记住了" />
+            android:minWidth="0dp"
+            android:minHeight="46dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            android:text="认识"
+            android:textSize="14sp" />
     </LinearLayout>
 
 </LinearLayout>

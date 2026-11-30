@@ -97,6 +97,139 @@ object WordStore {
     @Synchronized
     fun of(day: String): List<Rec> = data[day]?.toList() ?: emptyList()
 
+    // ===== 统计 =====
+
+    /** 一个词的聚合统计：被记错的天数、最近一次、音标释义。 */
+    data class Stat(
+        val word: String,
+        val count: Int,
+        val days: List<String>,
+        val lastTime: Long,
+        val phonetic: String,
+        val meaning: String
+    )
+
+    private var version = 0
+    private var statCache: List<Stat>? = null
+    private var statCacheVersion = -1
+
+    /**
+     * 全部去重单词及其被记错的次数，次数多的排前面。
+     * 「次数」按天数算：同一天同一个词只记一次，所以 = 有几天把它答错了。
+     * 结果带缓存，数据没变时不会重复计算（首页每秒刷新也不会卡）。
+     */
+    @Synchronized
+    fun allStats(): List<Stat> {
+        val cached = statCache
+        if (cached != null && statCacheVersion == version) return cached
+
+        val map = HashMap<String, MutableList<Pair<String, Rec>>>()
+        for ((day, list) in data) {
+            for (r in list) {
+                map.getOrPut(r.word.lowercase(Locale.getDefault())) { ArrayList() }.add(Pair(day, r))
+            }
+        }
+
+        val out = ArrayList<Stat>(map.size)
+        for ((_, list) in map) {
+            val last = list.maxByOrNull { it.second.time }?.second ?: continue
+            val days = list.map { it.first }.distinct().sorted()
+            out.add(
+                Stat(
+                    word = last.word,
+                    count = days.size,
+                    days = days,
+                    lastTime = last.time,
+                    phonetic = list.firstOrNull { it.second.phonetic.isNotEmpty() }?.second?.phonetic ?: "",
+                    meaning = list.firstOrNull { it.second.meaning.isNotEmpty() }?.second?.meaning ?: ""
+                )
+            )
+        }
+
+        out.sortWith(compareByDescending<Stat> { it.count }.thenByDescending { it.lastTime })
+        statCache = out
+        statCacheVersion = version
+        return out
+    }
+
+    /** 累计记录条数（同一个词在不同天各算一条）。 */
+    @Synchronized
+    fun totalRecords(): Int {
+        var n = 0
+        for (list in data.values) n += list.size
+        return n
+    }
+
+    /** 去重后的单词数。 */
+    @Synchronized
+    fun uniqueCount(): Int = allStats().size
+
+    /** 某一天记了几个错词。 */
+    @Synchronized
+    fun countOf(day: String): Int = data[day]?.size ?: 0
+
+    /** 最近 n 天每天的错词数（老的在前，用于柱状图）。 */
+    @Synchronized
+    fun lastDays(n: Int): List<Pair<String, Long>> {
+        val out = ArrayList<Pair<String, Long>>(n)
+        for (i in n - 1 downTo 0) {
+            val key = DayUtil.keyOffset(i)
+            out.add(Pair(DayUtil.dayLabel(i), countOf(key).toLong()))
+        }
+        return out
+    }
+
+    /**
+     * 近 n 天「到那天为止累计去重词数」（老的在前）。
+     * 掌握度曲线要用它当分母：一共见过多少词，其中掌握了多少。
+     */
+    @Synchronized
+    fun cumulativeUnique(n: Int): List<Pair<String, Long>> {
+        val out = ArrayList<Pair<String, Long>>(n)
+        val seen = HashSet<String>()
+        val sortedDays = data.keys.sorted()
+        for (i in n - 1 downTo 0) {
+            val key = DayUtil.keyOffset(i)
+            for (d in sortedDays) {
+                if (d > key) break
+                for (r in data[d] ?: emptyList()) seen.add(r.word.lowercase(Locale.getDefault()))
+            }
+            out.add(Pair(DayUtil.dayLabel(i), seen.size.toLong()))
+        }
+        return out
+    }
+
+    /** 近 n 天一共记了多少条（含重复的日子）。 */
+    @Synchronized
+    fun countInLastDays(n: Int): Int {        var sum = 0
+        for (i in 0 until n) sum += countOf(DayUtil.keyOffset(i))
+        return sum
+    }
+
+    /** 高频错词：同一个词被记错的天数 ≥ minCount。 */
+    @Synchronized
+    fun highFrequency(minCount: Int = 2): List<Stat> = allStats().filter { it.count >= minCount }
+
+    /**
+     * 某一天的错词，做成 Stat 列表。
+     * 用于「还没有高频词时先拿今天的错词练手」，次数取该词的总次数（没出现过就记 1）。
+     */
+    @Synchronized
+    fun statsOf(day: String): List<Stat> {
+        val recs = data[day] ?: return emptyList()
+        val all = HashMap<String, Stat>()
+        for (s in allStats()) all[s.word.lowercase(Locale.getDefault())] = s
+        val out = ArrayList<Stat>(recs.size)
+        for (r in recs) {
+            val s = all[r.word.lowercase(Locale.getDefault())]
+            out.add(
+                if (s != null) s
+                else Stat(r.word, 1, listOf(day), r.time, r.phonetic, r.meaning)
+            )
+        }
+        return out
+    }
+
     @Synchronized
     fun clearToday() {
         data.remove(todayKey())
@@ -277,6 +410,7 @@ object WordStore {
     }
 
     private fun save() {
+        version++
         val f = file() ?: return
         try {
             val root = JSONObject()

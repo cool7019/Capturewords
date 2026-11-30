@@ -12,7 +12,7 @@
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="DeepSeek API Key"
+            android:text="AI 服务"
             android:textSize="16sp"
             android:textStyle="bold" />
 
@@ -20,7 +20,49 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="在 platform.deepseek.com 创建，形如 sk-xxxxxxxx。只保存在本机，不会上传到别处。"
+            android:text="例句、短文、近义词、派生词、补释义、写作干货、宠物聊天都走这里。两家的 Key 各存一份，随时切换。"
+            android:textColor="#777777"
+            android:textSize="12sp" />
+
+        <RadioGroup
+            android:id="@+id/rgProvider"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+
+            <RadioButton
+                android:id="@+id/rbDeepSeek"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="DeepSeek"
+                android:textSize="14sp" />
+
+            <RadioButton
+                android:id="@+id/rbHunyuan"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="腾讯混元 Hy4"
+                android:textSize="14sp" />
+        </RadioGroup>
+
+        <TextView
+            android:id="@+id/tvKeyLabel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="DeepSeek API Key"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvKeyTip"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:text="在 platform.deepseek.com 创建，形如 sk-xxxxxxxx。只保存在本机。"
             android:textColor="#777777"
             android:textSize="12sp" />
 
@@ -28,18 +70,68 @@
             android:id="@+id/etApiKey"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="6dp"
             android:fontFamily="monospace"
             android:hint="sk-..."
             android:inputType="textVisiblePassword"
             android:textSize="13sp" />
 
-        <Button
-            android:id="@+id/btnSave"
+        <LinearLayout
+            android:id="@+id/rowModel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:text="保存 Key" />
+            android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="模型名"
+                android:textSize="13sp" />
+
+            <EditText
+                android:id="@+id/etModel"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:fontFamily="monospace"
+                android:hint="hy4-flash"
+                android:inputType="text"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnSave"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="保存" />
+
+            <Button
+                android:id="@+id/btnTest"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:text="测试连接" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvAiState"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:textColor="#777777"
+            android:textSize="12sp" />
 
         <View
             android:layout_width="match_parent"
@@ -95,6 +187,60 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
             android:text="重置宠物" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="24dp"
+            android:layout_marginBottom="16dp"
+            android:background="#DDDDDD" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="派生词（本地词库）"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="App 已内置四六级全量 7887 个词的派生词，安装即可离线查、不花钱。你也可以导入自己的 txt / csv 追加：查词顺序是「你导入的 → 内置的 → 以前 AI 查过的 → 才问 AI」。导入是合并，不会覆盖。"
+            android:textColor="#777777"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/tvDeriveState"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="本地派生词库：0 个词"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/btnImportDerive"
+            style="@style/Widget.BrandButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="导入派生词表（txt / csv）" />
+
+        <Button
+            android:id="@+id/btnDeriveHelp"
+            style="@style/Widget.OutlineButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="看导入格式" />
+
+        <Button
+            android:id="@+id/btnClearDerive"
+            style="@style/Widget.OutlineButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="清空我导入的词（内置保留）" />
 
         <View
             android:layout_width="match_parent"

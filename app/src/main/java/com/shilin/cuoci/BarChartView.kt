@@ -25,6 +25,8 @@ class BarChartView @JvmOverloads constructor(
 
     private var barColor = 0xFF2F4FE0.toInt()
     private var trackColor = 0x14000000
+    /** 纵轴最小刻度：学习时长用 60000ms，错词数量这类小数值可以设成 1。 */
+    private var minScale = 60_000L
 
     init {
         textPaint.textSize = dp(9f)
@@ -35,6 +37,11 @@ class BarChartView @JvmOverloads constructor(
     fun setData(items: List<Pair<String, Long>>) {
         labels = items.map { it.first }
         values = items.map { it.second }
+        invalidate()
+    }
+
+    fun setMinScale(v: Long) {
+        minScale = if (v < 1L) 1L else v
         invalidate()
     }
 
@@ -57,7 +64,7 @@ class BarChartView @JvmOverloads constructor(
         if (chartH <= dp(10f)) return
 
         var maxV = values.maxOrNull() ?: 0L
-        if (maxV < 60_000L) maxV = 60_000L
+        if (maxV < minScale) maxV = minScale
 
         val slot = width.toFloat() / n
         val barW = minOf(slot * 0.55f, dp(30f))

@@ -39,7 +39,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="① 填 DeepSeek API Key"
+                    android:text="① 填 AI Key（DeepSeek 或 腾讯混元）"
                     android:textColor="?attr/textMain"
                     android:textSize="15sp"
                     android:textStyle="bold" />

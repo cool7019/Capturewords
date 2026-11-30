@@ -1,16 +1,36 @@
 package com.shilin.cuoci
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import java.nio.ByteBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 
 class SettingsActivity : AppCompatActivity() {
+
+    private lateinit var tvDerive: TextView
+
+    private lateinit var etKey: EditText
+    private lateinit var etModel: EditText
+    private lateinit var rbDeepSeek: RadioButton
+    private lateinit var rbHunyuan: RadioButton
+    private lateinit var rowModel: LinearLayout
+    private lateinit var tvKeyLabel: TextView
+    private lateinit var tvKeyTip: TextView
+    private lateinit var tvAiState: TextView
+    private lateinit var rgProvider: RadioGroup
 
     override fun onCreate(savedInstanceState: Bundle?) {
         SkinManager.apply(this, true)
@@ -18,8 +38,37 @@ class SettingsActivity : AppCompatActivity() {
         setContentView(R.layout.activity_settings)
         title = "设置"
 
-        val etKey = findViewById<EditText>(R.id.etApiKey)
         val tvState = findViewById<TextView>(R.id.tvServiceState)
+        tvDerive = findViewById(R.id.tvDeriveState)
+
+        DeriveBank.init(this)
+        updateDeriveState()
+
+        findViewById<Button>(R.id.btnImportDerive).setOnClickListener {
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+            i.addCategory(Intent.CATEGORY_OPENABLE)
+            i.type = "*/*"
+            try {
+                startActivityForResult(i, REQ_DERIVE)
+            } catch (e: Exception) {
+                Toast.makeText(this, "打不开文件选择器：" + e.message, Toast.LENGTH_LONG).show()
+            }
+        }
+
+        findViewById<Button>(R.id.btnDeriveHelp).setOnClickListener { showDeriveHelp() }
+
+        findViewById<Button>(R.id.btnClearDerive).setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("清空本地派生词库？")
+                .setMessage("只删你自己导入的词表，内置词表、错词记录、复习进度都不受影响。")
+                .setPositiveButton("清空") { _, _ ->
+                    DeriveBank.clear(this)
+                    updateDeriveState()
+                    Toast.makeText(this, "已清空", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        }
 
         PetStore.init(this)
         PetMemory.init(this)
@@ -34,7 +83,7 @@ class SettingsActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnResetPet).setOnClickListener { confirmResetPet() }
 
-        etKey.setText(Prefs.apiKey(this))
+        setupAi()
 
         tvState.text = if (isServiceEnabled()) "✅ 无障碍服务：已开启" else "❌ 无障碍服务：未开启"
         tvState.setTextColor(if (isServiceEnabled()) 0xFF1B7F28.toInt() else 0xFFB3261E.toInt())
@@ -51,20 +100,133 @@ class SettingsActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnDebug).setOnClickListener {
             startActivity(Intent(this, DebugActivity::class.java))
         }
+    }
+
+    // ---------- AI 服务商（DeepSeek / 腾讯混元） ----------
+
+    private fun setupAi() {
+        etKey = findViewById(R.id.etApiKey)
+        etModel = findViewById(R.id.etModel)
+        rbDeepSeek = findViewById(R.id.rbDeepSeek)
+        rbHunyuan = findViewById(R.id.rbHunyuan)
+        rowModel = findViewById(R.id.rowModel)
+        tvKeyLabel = findViewById(R.id.tvKeyLabel)
+        tvKeyTip = findViewById(R.id.tvKeyTip)
+        tvAiState = findViewById(R.id.tvAiState)
+        rgProvider = findViewById(R.id.rgProvider)
+
+        loadProvider(Prefs.provider(this))
+
+        rgProvider.setOnCheckedChangeListener { _, checkedId ->
+            if (checkedId == -1) return@setOnCheckedChangeListener
+            val target = if (checkedId == R.id.rbHunyuan) Ai.PROVIDER_HUNYUAN else Ai.PROVIDER_DEEPSEEK
+            if (target == Prefs.provider(this)) return@setOnCheckedChangeListener
+            // 切走之前，把当前这家的输入先存下来，免得丢 Key
+            persistCurrent(false)
+            Prefs.setProvider(this, target)
+            loadProvider(target)
+        }
 
         findViewById<Button>(R.id.btnSave).setOnClickListener {
-            val k = etKey.text.toString().trim()
-            if (k.isEmpty()) {
+            if (etKey.text.toString().trim().isEmpty()) {
                 Toast.makeText(this, "Key 不能为空", Toast.LENGTH_SHORT).show()
-            } else if (!k.startsWith("sk-")) {
-                Toast.makeText(this, "DeepSeek 的 Key 一般以 sk- 开头，确定要保存吗？", Toast.LENGTH_LONG).show()
-                Prefs.setApiKey(this, k)
+            } else if (Prefs.provider(this) == Ai.PROVIDER_DEEPSEEK &&
+                !etKey.text.toString().trim().startsWith("sk-")
+            ) {
+                persistCurrent(true)
+                Toast.makeText(this, "已保存（注意：DeepSeek 的 Key 一般以 sk- 开头）", Toast.LENGTH_LONG).show()
             } else {
-                Prefs.setApiKey(this, k)
+                persistCurrent(true)
                 Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show()
-                finish()
             }
         }
+
+        findViewById<Button>(R.id.btnTest).setOnClickListener { testConnection() }
+    }
+
+    /** 把输入框里的 Key / 模型名写进当前服务商 */
+    private fun persistCurrent(allowEmpty: Boolean) {
+        val k = etKey.text.toString().trim()
+        if (!allowEmpty && k.isEmpty()) return
+        if (Prefs.provider(this) == Ai.PROVIDER_HUNYUAN) {
+            Prefs.setHunyuanKey(this, k)
+            val m = etModel.text.toString().trim()
+            Prefs.setHunyuanModel(this, if (m.isEmpty()) Ai.HY_MODEL_DEFAULT else m)
+        } else {
+            Prefs.setApiKey(this, k)
+        }
+        renderState()
+    }
+
+    private fun loadProvider(p: Int) {
+        val isHy = p == Ai.PROVIDER_HUNYUAN
+        rbDeepSeek.isChecked = !isHy
+        rbHunyuan.isChecked = isHy
+        rowModel.visibility = if (isHy) View.VISIBLE else View.GONE
+
+        if (isHy) {
+            tvKeyLabel.text = "腾讯混元 / TokenHub API Key"
+            tvKeyTip.text = "hy4-flash 走 TokenHub 广州站（tokenhub.tencentmaas.com），Key 在控制台「API Key」页创建，并要先开通 hy4-flash 这个模型；App 会自动关闭 hy4 的「深度思考」（否则小请求会被思考吃光、返回空内容）。填 hunyuan- 开头的模型名会自动切回老混元入口。"
+            etKey.hint = "混元 / TokenHub 的 API Key"
+            etKey.setText(Prefs.hunyuanKey(this))
+            etModel.setText(Prefs.hunyuanModel(this))
+        } else {
+            tvKeyLabel.text = "DeepSeek API Key"
+            tvKeyTip.text = "在 platform.deepseek.com 创建，形如 sk-xxxxxxxx。只保存在本机。"
+            etKey.hint = "sk-..."
+            etKey.setText(Prefs.apiKey(this))
+            etModel.setText("")
+        }
+        renderState()
+    }
+
+    private fun renderState() {
+        val ctx = this
+        val name = Ai.providerName(ctx)
+        val modelName = Ai.model(ctx)
+        val hasKey = Ai.key(ctx).isNotBlank()
+        tvAiState.text = "当前在用：" + name + " · 模型 " + modelName + " · " + Ai.endpointName(ctx) +
+            (if (hasKey) " · Key 已配置" else " · 还没填 Key")
+        tvAiState.setTextColor(if (hasKey) 0xFF1B7F28.toInt() else 0xFFB3261E.toInt())
+    }
+
+    private fun testConnection() {
+        val k = etKey.text.toString().trim()
+        if (k.isEmpty()) {
+            Toast.makeText(this, "先填 Key 再测试", Toast.LENGTH_SHORT).show()
+            return
+        }
+        persistCurrent(true)
+        val btn = findViewById<Button>(R.id.btnTest)
+        btn.isEnabled = false
+        btn.text = "测试中…"
+        Thread {
+            var ok: String? = null
+            var err: String? = null
+            try {
+                ok = Ai.test(this)
+            } catch (e: Exception) {
+                err = e.message ?: "未知错误"
+            }
+            runOnUiThread {
+                btn.isEnabled = true
+                btn.text = "测试连接"
+                if (err == null) {
+                    Toast.makeText(
+                        this,
+                        "✅ " + Ai.providerName(this) + " 连接成功（" + Ai.model(this) + " 回了：" + ok + "）",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle("连接失败")
+                        .setMessage(err)
+                        .setPositiveButton("好", null)
+                        .show()
+                }
+                renderState()
+            }
+        }.start()
     }
 
     private fun confirmResetPet() {
@@ -96,5 +258,87 @@ class SettingsActivity : AppCompatActivity() {
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
         ) ?: return false
         return flat.split(':').any { it.contains("CuociAccessibilityService") }
+    }
+
+    // ---------- 本地派生词库关于 ----------
+
+    private fun updateDeriveState() {
+        val b = DeriveBank.builtinCount(this)
+        val u = DeriveBank.importCount(this)
+        tvDerive.text = if (u == 0)
+            "本地派生词库：内置 " + b + " 个词，离线可用（没导入过自己的词表）"
+        else
+            "本地派生词库：内置 " + b + " 个词 + 你导入的 " + u + " 个词"
+        tvDerive.setTextColor(0xFF1B7F28.toInt())
+    }
+
+    private fun showDeriveHelp() {
+        val msg = "一个 txt 或 csv 文件就行，下面三种写法随便挑一种，也可以混着写：\n\n" +
+            "① 一行一个词，用 | 隔开\n" +
+            "aggravate|aggravation n. 加重, aggravating adj. 令人恼火的\n" +
+            "figure|figurative adj. 比喻的, figure out 弄明白\n\n" +
+            "② 逗号当分隔（Excel 另存为 csv 就是这个样子）\n" +
+            "aggravate, aggravation n. 加重, aggravating adj. 令人恼火的\n\n" +
+            "③ 分段写法（原词单独一行，下面跟派生词）\n" +
+            "aggravate\n" +
+            "aggravation n. 加重\n" +
+            "aggravating adj. 令人恼火的\n\n" +
+            "规则：派生词之间用 , 、 ; 或 | 都行；行首的 1. 2) - • 会自动去掉；# 开头的行当注释跳过；同一个词再导入会合并、不会覆盖；每个词最多留 8 条。\n\n" +
+            "文件编码 UTF-8 或 GBK 都认。"
+        AlertDialog.Builder(this)
+            .setTitle("导入格式")
+            .setMessage(msg)
+            .setPositiveButton("好", null)
+            .show()
+    }
+
+    /** UTF-8 读不了就按 GB18030（兼容 GBK）再读一次 */
+    private fun readTextAny(uri: Uri): String {
+        val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: throw RuntimeException("打不开这个文件")
+        return try {
+            val dec = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            dec.decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (e: Exception) {
+            String(bytes, Charset.forName("GB18030"))
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_DERIVE) return
+        val uri = data?.data ?: return
+        try {
+            val text = readTextAny(uri)
+            val r = DeriveBank.importText(this, text)
+            updateDeriveState()
+            val sb = StringBuilder()
+            sb.append("新增 ")
+                .append(r.lines)
+                .append(" 条派生词，你自己的词表现在有 ")
+                .append(r.words)
+                .append(" 个词（内置 ")
+                .append(DeriveBank.builtinCount(this))
+                .append(" 个词照旧可用）。")
+            if (r.skipped > 0) sb.append("\n跳过 ").append(r.skipped).append(" 行（没识别出原词或没有派生词）")
+            sb.append("\n\n同一个词如果内置词库里也有，会优先显示你导入的版本。")
+            AlertDialog.Builder(this)
+                .setTitle("导入完成")
+                .setMessage(sb.toString())
+                .setPositiveButton("好", null)
+                .show()
+        } catch (e: Exception) {
+            AlertDialog.Builder(this)
+                .setTitle("导入失败")
+                .setMessage("" + e.message + "\n\n确认文件是 txt / csv，且不是加密或压缩格式。")
+                .setPositiveButton("知道了", null)
+                .show()
+        }
+    }
+
+    companion object {
+        private const val REQ_DERIVE = 2001
     }
 }

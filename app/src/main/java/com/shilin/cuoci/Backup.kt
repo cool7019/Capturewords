@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -28,7 +29,9 @@ object Backup {
         root.put("exportAt", System.currentTimeMillis())
         root.put("records", WordStore.exportData())
         root.put("essays", EssayStore.exportData())
+        root.put("sentences", SentenceStore.exportData())
         root.put("usage", UsageStore.exportData())
+        root.put("review", ReviewStore.exportData())
         root.put("pet", PetStore.exportData())
         return root.toString()
     }
@@ -47,7 +50,9 @@ object Backup {
         val root = JSONObject(text)
         val words = WordStore.mergeData(root.optJSONObject("records") ?: JSONObject())
         val essays = EssayStore.mergeData(root.optJSONObject("essays") ?: JSONObject())
+        SentenceStore.mergeData(root.optJSONArray("sentences") ?: JSONArray())
         UsageStore.mergeData(root.optJSONObject("usage") ?: JSONObject())
+        ReviewStore.mergeData(root.optJSONObject("review") ?: JSONObject())
         PetStore.mergeData(root.optJSONObject("pet") ?: JSONObject())
         return MergeResult(words, essays)
     }

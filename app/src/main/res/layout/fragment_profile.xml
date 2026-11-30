@@ -222,12 +222,20 @@
                 android:text="一键补全缺失的释义" />
 
             <Button
+                android:id="@+id/btnReport"
+                style="@style/Widget.OutlineButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="学习周报（AI 复盘）" />
+
+            <Button
                 android:id="@+id/btnSettings"
                 style="@style/Widget.OutlineButton"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="设置（DeepSeek API Key）" />
+                android:text="设置（AI 服务 / Key）" />
 
             <Button
                 android:id="@+id/btnClearToday"

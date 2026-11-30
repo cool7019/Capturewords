@@ -80,13 +80,17 @@ class ProfileFragment : Fragment() {
             }
         }
 
+        view.findViewById<Button>(R.id.btnReport).setOnClickListener {
+            startActivity(Intent(requireContext(), ReportActivity::class.java))
+        }
+
         view.findViewById<Button>(R.id.btnSettings).setOnClickListener {
             startActivity(Intent(requireContext(), SettingsActivity::class.java))
         }
 
         view.findViewById<Button>(R.id.btnClearToday).setOnClickListener {
             WordStore.clearToday()
-            EssayStore.remove(WordStore.todayKey())
+            EssayStore.removeDay(WordStore.todayKey())
             Toast.makeText(requireContext(), "已清空今天的记录", Toast.LENGTH_SHORT).show()
             refresh()
         }
@@ -162,11 +166,11 @@ class ProfileFragment : Fragment() {
             Toast.makeText(requireContext(), "没有缺释义的词了", Toast.LENGTH_SHORT).show()
             return
         }
-        val key = Prefs.apiKey(requireContext())
+        val hasAi = Ai.available(requireContext())
         val words = missing.map { it.second.word }.distinct()
         val localHits = words.count { w -> WordBank.lookup(w)?.meaning?.isNotEmpty() == true }
-        if (key.isEmpty() && localHits == 0) {
-            Toast.makeText(requireContext(), "先去设置里填 DeepSeek API Key", Toast.LENGTH_LONG).show()
+        if (!hasAi && localHits == 0) {
+            Toast.makeText(requireContext(), "先去设置里配置 AI（DeepSeek 或 腾讯混元）", Toast.LENGTH_LONG).show()
             startActivity(Intent(requireContext(), SettingsActivity::class.java))
             return
         }
@@ -180,7 +184,7 @@ class ProfileFragment : Fragment() {
                 // 分批调用，每批最多 40 个词，避免单次请求过大烧 token
                 val items = ArrayList<MeaningFiller.Item>()
                 for (batch in words.chunked(40)) {
-                    items.addAll(MeaningFiller.fill(key, batch))
+                    items.addAll(MeaningFiller.fill(requireContext(), batch))
                 }
                 for ((day, rec) in missing) {
                     val hit = items.firstOrNull { it.word.equals(rec.word, ignoreCase = true) }

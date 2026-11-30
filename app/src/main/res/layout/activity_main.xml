@@ -42,7 +42,9 @@
             android:layout_height="wrap_content"
             android:background="@color/card"
             app:elevation="0dp"
+            app:itemIconSize="24dp"
             app:itemIconTint="@color/bottom_nav_color"
+            app:itemRippleColor="@color/brand_soft"
             app:itemTextColor="@color/bottom_nav_color"
             app:labelVisibilityMode="labeled"
             app:menu="@menu/bottom_nav" />

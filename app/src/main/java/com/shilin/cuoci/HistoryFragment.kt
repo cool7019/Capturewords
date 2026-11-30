@@ -13,6 +13,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.Fragment
 import java.time.LocalDate
 import java.time.YearMonth
@@ -189,7 +190,7 @@ class HistoryFragment : Fragment() {
         box.removeAllViews()
         val dayKey = selected.toString()
         val list = WordStore.of(dayKey)
-        val essay = EssayStore.get(dayKey)
+        val levels = EssayStore.levelsOf(dayKey)
 
         val head = LinearLayout(requireContext())
         head.orientation = LinearLayout.HORIZONTAL
@@ -204,27 +205,42 @@ class HistoryFragment : Fragment() {
         tvDay.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         head.addView(tvDay)
 
-        if (essay != null && essay.parts.isNotEmpty()) {
+        if (levels.isNotEmpty()) {
             val btn = Button(requireContext())
             btn.text = "看短文"
             btn.textSize = 12f
             btn.setPadding(dp(8), dp(4), dp(8), dp(4))
             btn.setOnClickListener {
-                ResultActivity.parts = essay.parts
-                startActivity(Intent(requireContext(), ResultActivity::class.java))
+                if (levels.size == 1) {
+                    openResult(dayKey, levels[0])
+                } else {
+                    chooseLevel("看哪一档的短文？", levels) { lv -> openResult(dayKey, lv) }
+                }
             }
             head.addView(btn)
         }
 
         if (list.isNotEmpty()) {
             val gen = Button(requireContext())
-            gen.text = if (essay != null && essay.parts.isNotEmpty()) "重新生成" else "生成短文"
+            gen.text = if (levels.isNotEmpty()) "重新生成" else "生成短文"
             gen.textSize = 12f
             gen.setPadding(dp(8), dp(4), dp(8), dp(4))
-            gen.setOnClickListener { generateForDay(dayKey, list, gen) }
+            gen.setOnClickListener {
+                chooseLevelForGenerate(dayKey) { lv -> generateForDay(dayKey, list, lv, gen) }
+            }
             head.addView(gen)
         }
         box.addView(head)
+
+        // 这一天的短文已经生成了哪几档
+        if (levels.isNotEmpty()) {
+            val tvState = TextView(requireContext())
+            tvState.text = "已生成短文：" + levels.joinToString(" / ") { EssayGenerator.levelName(it) }
+            tvState.textSize = 12f
+            tvState.setTextColor(SkinManager.textTertiary(requireContext()))
+            tvState.setPadding(0, 0, 0, dp(4))
+            box.addView(tvState)
+        }
 
         if (list.isEmpty()) {
             val tv = TextView(requireContext())
@@ -257,16 +273,46 @@ class HistoryFragment : Fragment() {
         }
     }
 
-    /** 为历史某一天生成／重新生成短文 */
-    private fun generateForDay(day: String, list: List<WordStore.Rec>, btn: Button) {
+    /** 打开某一档的短文 */
+    private fun openResult(day: String, level: Int) {
+        val e = EssayStore.get(day, level) ?: return
+        ResultActivity.open(requireActivity(), e.parts, level)
+    }
+
+    /** 弹对话框选档位，onPick 回传 0/1/2 */
+    private fun chooseLevel(title: String, only: List<Int>, onPick: (Int) -> Unit) {
+        val labels = only.map { EssayGenerator.levelName(it) }.toTypedArray()
+        AlertDialog.Builder(requireContext())
+            .setTitle(title)
+            .setItems(labels) { _, which -> onPick(only[which]) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /** 生成前选档位，已生成的档位会标出来 */
+    private fun chooseLevelForGenerate(day: String, onPick: (Int) -> Unit) {
+        val all = EssayGenerator.LEVELS
+        val labels = all.map { lv ->
+            val name = EssayGenerator.levelName(lv)
+            if (EssayStore.has(day, lv)) name + "（已生成，会覆盖）" else name
+        }.toTypedArray()
+        AlertDialog.Builder(requireContext())
+            .setTitle("生成哪一档的短文？")
+            .setItems(labels) { _, which -> onPick(all[which]) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /** 为历史某一天生成／重新生成某一档短文 */
+    private fun generateForDay(day: String, list: List<WordStore.Rec>, level: Int, btn: Button) {
         val ctx = context ?: return
-        val key = Prefs.apiKey(ctx)
-        if (key.isEmpty()) {
-            Toast.makeText(ctx, "先去设置里填 DeepSeek API Key", Toast.LENGTH_LONG).show()
+        if (!Ai.available(ctx)) {
+            Toast.makeText(ctx, "先去设置里配置 AI（DeepSeek 或 腾讯混元）", Toast.LENGTH_LONG).show()
             startActivity(Intent(ctx, SettingsActivity::class.java))
             return
         }
 
+        val lv = EssayGenerator.levelName(level)
         val words = list.map { it.word }
         val origin = btn.text.toString()
         btn.isEnabled = false
@@ -274,16 +320,16 @@ class HistoryFragment : Fragment() {
 
         Thread {
             try {
-                val parts = EssayGenerator.generateAll(key, words) { done, total ->
+                val parts = EssayGenerator.generateAll(ctx, words, level) { done, total ->
                     handler.post { btn.text = "" + done + "/" + total }
                 }
-                EssayStore.save(day, words, parts)
+                EssayStore.save(day, level, words, parts)
                 handler.post {
                     if (!isAdded) return@post
                     btn.isEnabled = true
                     btn.text = origin
                     render()
-                    Toast.makeText(ctx, "短文已生成", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, lv + "短文已生成", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
                 handler.post {

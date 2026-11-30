@@ -63,14 +63,14 @@ class ConfuseActivity : AppCompatActivity() {
         btnRegen.isEnabled = false
         btnRegen.text = "生成中…"
 
-        val key = Prefs.apiKey(this)
+        val hasKey = Ai.available(this)
 
         Thread {
             var items: List<ConfusableGen.Item>? = null
             var aiWorked = false
-            if (key.isNotEmpty()) {
+            if (hasKey) {
                 try {
-                    items = ConfusableGen.ai(key, words)
+                    items = ConfusableGen.ai(this@ConfuseActivity, words)
                     aiWorked = true
                 } catch (e: Exception) {
                     items = null

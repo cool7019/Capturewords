@@ -63,7 +63,7 @@ class GuideActivity : AppCompatActivity() {
     }
 
     private fun refresh() {
-        val hasKey = Prefs.apiKey(this).isNotEmpty()
+        val hasKey = Ai.available(this)
         val hasA11y = isServiceEnabled()
         val hasKeep = KeeperService.running
 

@@ -22,7 +22,11 @@ import java.util.Locale
 class HomeFragment : Fragment() {
 
     private var tvStatus: TextView? = null
+    private var statusDot: View? = null
     private var tvToday: TextView? = null
+    private var tvStatTotal: TextView? = null
+    private var tvStatUnique: TextView? = null
+    private var tvStatHigh: TextView? = null
     private var container: LinearLayout? = null
     private var btnGenerate: Button? = null
     private var tvPetEmoji: TextView? = null
@@ -59,7 +63,11 @@ class HomeFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         tvStatus = view.findViewById(R.id.tvStatus)
+        statusDot = view.findViewById(R.id.statusDot)
         tvToday = view.findViewById(R.id.tvToday)
+        tvStatTotal = view.findViewById(R.id.tvStatTotal)
+        tvStatUnique = view.findViewById(R.id.tvStatUnique)
+        tvStatHigh = view.findViewById(R.id.tvStatHigh)
         container = view.findViewById(R.id.listContainer)
         btnGenerate = view.findViewById(R.id.btnGenerate)
         tvPetEmoji = view.findViewById(R.id.tvPetEmoji)
@@ -74,6 +82,12 @@ class HomeFragment : Fragment() {
         view.findViewById<LinearLayout>(R.id.petCard).setOnClickListener {
             startActivity(Intent(requireContext(), PetActivity::class.java))
         }
+        view.findViewById<LinearLayout>(R.id.statsBar).setOnClickListener {
+            startActivity(Intent(requireContext(), StatisticsActivity::class.java))
+        }
+        view.findViewById<LinearLayout>(R.id.statusChip).setOnClickListener {
+            startActivity(Intent(requireContext(), SettingsActivity::class.java))
+        }
 
         btnGenerate?.setOnClickListener { startGenerate() }
         view.findViewById<Button>(R.id.btnConfuse).setOnClickListener {
@@ -82,6 +96,10 @@ class HomeFragment : Fragment() {
             } else {
                 startActivity(Intent(requireContext(), ConfuseActivity::class.java))
             }
+        }
+
+        view.findViewById<Button>(R.id.btnExam).setOnClickListener {
+            startActivity(Intent(requireContext(), ExamActivity::class.java))
         }
 
         btnSelect?.setOnClickListener { setSelectMode(true) }
@@ -211,15 +229,22 @@ class HomeFragment : Fragment() {
     private fun refresh() {
         val status = tvStatus ?: return
         if (isServiceEnabled()) {
-            status.text = "✅ 正在监听「不背单词」"
-            status.setTextColor(0xFF17864A.toInt())
+            status.text = "正在监听「不背单词」"
+            status.setTextColor(SkinManager.textSub(requireContext()))
+            statusDot?.background?.setTint(0xFF17864A.toInt())
         } else {
-            status.text = "❌ 无障碍服务未开启，去「我的」里打开"
+            status.text = "无障碍服务未开启，点这里去打开"
             status.setTextColor(0xFFC0392B.toInt())
+            statusDot?.background?.setTint(0xFFC0392B.toInt())
         }
 
         val list = WordStore.today()
         tvToday?.text = "今天 " + DayUtil.shortLabel(WordStore.todayKey()) + " · " + list.size + " 个错词"
+
+        // 累计 / 去重 / 高频（WordStore 内部有缓存，每秒刷新也不会重算）
+        tvStatTotal?.text = "" + WordStore.totalRecords()
+        tvStatUnique?.text = "" + WordStore.uniqueCount()
+        tvStatHigh?.text = "" + WordStore.highFrequency().size
 
         tvPetEmoji?.text = PetStore.emoji()
         tvPetName?.text = PetStore.displayName() + " · Lv." + PetStore.level()
@@ -241,10 +266,11 @@ class HomeFragment : Fragment() {
         box.removeAllViews()
         if (list.isEmpty()) {
             val tv = TextView(requireContext())
-            tv.text = "还没有记录。\n\n去「不背单词」背几个词，\n答错或点「不认识 / 模糊」的词\n会自动出现在这里。\n\n（也可以用右上角「+ 添加」手动加）"
+            tv.text = "🌱 还没有记录\n\n去「不背单词」背几个词，\n答错或点「不认识 / 模糊」的词\n会自动出现在这里\n\n也可以点上方「+ 添加」手动加"
             tv.setTextColor(SkinManager.textSub(requireContext()))
             tv.textSize = 14f
-            tv.setPadding(8, 24, 8, 24)
+            tv.gravity = Gravity.CENTER
+            tv.setPadding(dp(12), dp(60), dp(12), dp(40))
             box.addView(tv)
             return
         }
@@ -252,7 +278,7 @@ class HomeFragment : Fragment() {
         for ((index, r) in list.withIndex()) {
             val row = LinearLayout(requireContext())
             row.orientation = LinearLayout.HORIZONTAL
-            row.setPadding(8, 16, 8, 16)
+            row.setPadding(dp(8), dp(13), dp(8), dp(13))
             row.gravity = Gravity.CENTER_VERTICAL
 
             if (selectMode) {
@@ -270,7 +296,7 @@ class HomeFragment : Fragment() {
 
             val tw = TextView(requireContext())
             tw.text = if (r.phonetic.isEmpty()) r.word else r.word + "  " + r.phonetic
-            tw.textSize = 18f
+            tw.textSize = 19f
             tw.setTextColor(SkinManager.textMain(requireContext()))
             tw.setTypeface(null, android.graphics.Typeface.BOLD)
             left.addView(tw)
@@ -278,7 +304,7 @@ class HomeFragment : Fragment() {
             if (r.meaning.isNotEmpty()) {
                 val tm = TextView(requireContext())
                 tm.text = r.meaning
-                tm.textSize = 12f
+                tm.textSize = 13f
                 tm.setTextColor(SkinManager.textSub(requireContext()))
                 tm.maxLines = 1
                 tm.ellipsize = android.text.TextUtils.TruncateAt.END
@@ -349,62 +375,97 @@ class HomeFragment : Fragment() {
             Toast.makeText(requireContext(), "今天还没有错词，先去背几个吧", Toast.LENGTH_SHORT).show()
             return
         }
-        val key = Prefs.apiKey(requireContext())
-        if (key.isEmpty()) {
-            Toast.makeText(requireContext(), "还没有填 DeepSeek API Key，先去设置里填一下", Toast.LENGTH_LONG).show()
+        if (!Ai.available(requireContext())) {
+            Toast.makeText(
+                requireContext(),
+                "还没配置 AI：去设置里选「DeepSeek / 腾讯混元」并填 Key",
+                Toast.LENGTH_LONG
+            ).show()
             startActivity(Intent(requireContext(), SettingsActivity::class.java))
             return
         }
 
+        // 先问要哪一档：四档分别缓存，互不覆盖
         val day = WordStore.todayKey()
-        val cached = EssayStore.get(day)
+        val labels = arrayOf(
+            "普通 · 60–90 词，简单句",
+            "四级 · 90–130 词，带从句",
+            "六级 · 130–180 词，复杂句式",
+            "长难句 · 180–260 词，通篇 35–55 词长句"
+        )
+        val shown = labels.mapIndexed { i, s ->
+            if (EssayStore.has(day, i)) s + "（已生成）" else s
+        }
+        val cur = Prefs.essayLevel(requireContext())
+        AlertDialog.Builder(requireContext())
+            .setTitle("生成哪种短文？四档分开缓存")
+            .setSingleChoiceItems(shown.toTypedArray(), cur) { d, which ->
+                d.dismiss()
+                Prefs.setEssayLevel(requireContext(), which)
+                pickLevel(which, words, day)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun pickLevel(level: Int, words: List<String>, day: String) {
+        val cached = EssayStore.get(day, level)
         if (cached != null && cached.parts.isNotEmpty()) {
-            askCached(cached, words, key, day)
+            askCached(cached, words, day, level)
         } else {
-            doGenerate(words, key, day)
+            doGenerate(words, day, level)
         }
     }
 
-    private fun askCached(entry: EssayStore.Entry, words: List<String>, key: String, day: String) {
+    private fun askCached(
+        entry: EssayStore.Entry,
+        words: List<String>,
+        day: String,
+        level: Int
+    ) {
+        val lv = EssayGenerator.levelName(level)
         val added = words.filter { w -> entry.words.none { it.equals(w, ignoreCase = true) } }
         val msg: String = if (added.isEmpty()) {
-            "今天已经生成过短文（" + entry.parts.size + " 组）。\n要看之前的，还是重新生成一篇新的？"
+            "今天已经生成过" + lv + "短文（" + entry.parts.size + " 组）。\n要看之前的，还是重新生成一篇新的？"
         } else {
             "今天又新抓到 " + added.size + " 个错词：" +
                 added.take(6).joinToString(", ") +
                 (if (added.size > 6) " 等" else "") +
-                "\n\n要看之前的短文，还是用全部 " + words.size + " 个错词重新生成？"
+                "\n\n要看之前的短文，还是用全部 " + words.size + " 个错词重新生成" + lv + "短文？"
         }
 
         AlertDialog.Builder(requireContext())
-            .setTitle("今日短文")
+            .setTitle("今日短文 · " + lv)
             .setMessage(msg)
             .setPositiveButton("看之前的") { _, _ ->
                 ResultActivity.parts = entry.parts
+                ResultActivity.levelLabel = lv
                 startActivity(Intent(requireContext(), ResultActivity::class.java))
             }
-            .setNegativeButton("重新生成") { _, _ -> doGenerate(words, key, day) }
+            .setNegativeButton("重新生成") { _, _ -> doGenerate(words, day, level) }
             .setNeutralButton("取消", null)
             .show()
     }
 
-    private fun doGenerate(words: List<String>, key: String, day: String) {
+    private fun doGenerate(words: List<String>, day: String, level: Int) {
         val btn = btnGenerate ?: return
+        val lv = EssayGenerator.levelName(level)
         btn.isEnabled = false
         val groups = (words.size + EssayGenerator.GROUP_SIZE - 1) / EssayGenerator.GROUP_SIZE
-        btn.text = "生成中…（共 " + groups + " 组）"
+        btn.text = "生成中…（" + lv + "，共 " + groups + " 组）"
 
         Thread {
             try {
-                val parts = EssayGenerator.generateAll(key, words) { done, total ->
-                    handler.post { btn.text = "生成中… " + done + "/" + total + " 组" }
+                val parts = EssayGenerator.generateAll(requireContext(), words, level) { done, total ->
+                    handler.post { btn.text = "生成中… " + lv + " " + done + "/" + total + " 组" }
                 }
-                EssayStore.save(day, words, parts)
+                EssayStore.save(day, level, words, parts)
                 handler.post {
                     if (!isAdded) return@post
                     btn.isEnabled = true
                     btn.text = "用这些错词生成短文"
                     ResultActivity.parts = parts
+                    ResultActivity.levelLabel = lv
                     startActivity(Intent(requireContext(), ResultActivity::class.java))
                 }
             } catch (e: Exception) {

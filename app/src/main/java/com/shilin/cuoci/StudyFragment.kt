@@ -204,6 +204,19 @@ class StudyFragment : Fragment() {
             tip.setLineSpacing(dp(4).toFloat(), 1f)
             tip.setPadding(0, dp(8), 0, dp(8))
             box.addView(tip)
+
+            val seed = StudyGen.seedWords()
+            val link = TextView(ctx)
+            link.text = if (seed.isEmpty())
+                "范文会融入你的错词：还没有错词（先去「不背单词」背几个），这篇只按题材写"
+            else
+                "范文会融入你的 " + seed.size + " 个错词：" + seed.joinToString("、") +
+                    (if (seed.size >= 10) " …" else "")
+            link.textSize = 13f
+            link.setTextColor(SkinManager.textSub(ctx))
+            link.setLineSpacing(dp(3).toFloat(), 1f)
+            link.setPadding(0, dp(4), 0, dp(10))
+            box.addView(link)
             return
         }
 
@@ -227,14 +240,14 @@ class StudyFragment : Fragment() {
         }
 
         box.addView(sectionLabel("范文"))
-        val essayTv = TextView(ctx)
-        essayTv.text = e.essay
-        essayTv.textSize = 15f
-        essayTv.setTextColor(SkinManager.textMain(ctx))
-        essayTv.setLineSpacing(dp(6).toFloat(), 1f)
-        essayTv.setPadding(0, dp(6), 0, dp(14))
-        essayTv.setTextIsSelectable(true)
-        box.addView(essayTv)
+        box.addView(SentenceText.hint(ctx, "点任意句子 → 拆骨（主谓宾 / 断句 / 修饰 / 逐段直译）"))
+        val essayBox = LinearLayout(ctx)
+        essayBox.orientation = LinearLayout.VERTICAL
+        essayBox.setPadding(0, dp(6), 0, dp(14))
+        box.addView(essayBox)
+        SentenceText.renderRows(ctx, essayBox, e.essay, "", emptyList()) { one ->
+            SentenceText.showBreakdown(ctx, one)
+        }
 
         if (e.highlights.isNotEmpty()) {
             box.addView(sectionLabel("高分句型"))
@@ -261,9 +274,8 @@ class StudyFragment : Fragment() {
 
     private fun regenerate() {
         val ctx = context ?: return
-        val key = Prefs.apiKey(ctx)
-        if (key.isEmpty()) {
-            Toast.makeText(ctx, "先去设置里填 DeepSeek API Key", Toast.LENGTH_LONG).show()
+        if (!Ai.available(ctx)) {
+            Toast.makeText(ctx, "先去设置里配置 AI（DeepSeek 或 腾讯混元）", Toast.LENGTH_LONG).show()
             startActivity(Intent(ctx, SettingsActivity::class.java))
             return
         }
@@ -280,7 +292,7 @@ class StudyFragment : Fragment() {
             try {
                 when (tab) {
                     0 -> {
-                        val r = StudyGen.genReplacements(key)
+                        val r = StudyGen.genReplacements(ctx)
                         handler.post {
                             if (!isAdded) return@post
                             reps = r
@@ -290,7 +302,7 @@ class StudyFragment : Fragment() {
                         }
                     }
                     1 -> {
-                        val p = StudyGen.genPatterns(key)
+                        val p = StudyGen.genPatterns(ctx)
                         handler.post {
                             if (!isAdded) return@post
                             pats = p
@@ -300,7 +312,7 @@ class StudyFragment : Fragment() {
                         }
                     }
                     else -> {
-                        val e = StudyGen.genEssay(key, topic)
+                        val e = StudyGen.genEssay(ctx, topic)
                         handler.post {
                             if (!isAdded) return@post
                             essay = e

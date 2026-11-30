@@ -1,77 +1,41 @@
 package com.shilin.cuoci
 
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
-
 /**
  * 和宠物聊天：回复强制简短（1-2 句，30 字以内）。
  */
 object PetChat {
 
-    private const val API_URL = "https://api.deepseek.com/chat/completions"
-
     fun reply(
-        apiKey: String,
+        ctx: android.content.Context,
         petName: String,
         level: Int,
         todayWords: Int,
         history: List<Pair<Boolean, String>>,
         userText: String
     ): String {
-        val conn = URL(API_URL).openConnection() as HttpURLConnection
-        conn.requestMethod = "POST"
-        conn.connectTimeout = 20000
-        conn.readTimeout = 60000
-        conn.doOutput = true
-        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        conn.setRequestProperty("Authorization", "Bearer " + apiKey)
-
-        val body = JSONObject()
-        body.put("model", "deepseek-chat")
-        body.put("stream", false)
-        body.put("temperature", 1.2)
-        // 只要 1-2 句、25 字以内，50 token 到顶
-        body.put("max_tokens", 50)
-
-        val msgs = JSONArray()
-
         val sys = "你是主人养的电子宠物，名叫「" + petName + "」，现在是" + formName(level) +
             "（Lv." + level + "）。\n" +
             persona(level) + "\n" +
             "今天主人已经背了 " + todayWords + " 个单词。\n" +
             "严格限制：每次只说 1 句，最多 25 个字，绝对不要超过 2 句。不要用列表、不要解释、不要长篇大论。\n" +
             "可以使用颜文字或一两个 emoji。偶尔催主人去背单词。说话风格必须符合你现在的形态，别跑偏。"
-        msgs.put(JSONObject().put("role", "system").put("content", sys))
 
-        // 最近 3 条对话作为上下文（越少越省）
+        // 只带最近 3 条对话作为上下文（越少越省 token）
+        val msgs = ArrayList<Pair<String, String>>()
+        msgs.add("system" to sys)
         val recent = if (history.size > 3) history.subList(history.size - 3, history.size) else history
         for ((isUser, text) in recent) {
-            msgs.put(
-                JSONObject()
-                    .put("role", if (isUser) "user" else "assistant")
-                    .put("content", text)
-            )
+            msgs.add((if (isUser) "user" else "assistant") to text)
         }
-        msgs.put(JSONObject().put("role", "user").put("content", userText))
-        body.put("messages", msgs)
+        msgs.add("user" to userText)
 
-        val writer = OutputStreamWriter(conn.outputStream, Charsets.UTF_8)
-        writer.write(body.toString())
-        writer.flush()
-        writer.close()
-
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-        if (code !in 200..299) throw RuntimeException("HTTP " + code + "：" + text.take(160))
-
-        val root = JSONObject(text)
-        val choices = root.getJSONArray("choices")
-        if (choices.length() == 0) throw RuntimeException("没有回复")
-        val content = choices.getJSONObject(0).getJSONObject("message").optString("content", "").trim()
+        // 只要 1-2 句、25 字以内，50 token 到顶
+        val content = Ai.chatMessages(
+            ctx, msgs,
+            maxTokens = 50,
+            temperature = 1.2,
+            readTimeout = 60000
+        ).trim()
         if (content.isEmpty()) return "……（它好像睡着了）"
         return trimReply(content)
     }

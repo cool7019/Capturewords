@@ -2,21 +2,16 @@ package com.shilin.cuoci
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
  * 易混淆词：优先用 AI 生成（拼写/发音/意思易混的词），没 Key 就用本地相似度算法。
  */
 object ConfusableGen {
 
-    private const val API_URL = "https://api.deepseek.com/chat/completions"
-
     class Item(val word: String, val confusables: List<String>, val tip: String)
 
     /** AI 生成 */
-    fun ai(apiKey: String, words: List<String>): List<Item> {
+    fun ai(ctx: android.content.Context, words: List<String>): List<Item> {
         val prompt = StringBuilder()
         prompt.append("下面是学生今天记错的英语单词。请为每个词找出 1-2 个「易混淆词」")
         prompt.append("（拼写相近、发音相近，或者意思容易搞混的词），并用一句中文说清区别。\n")
@@ -25,7 +20,12 @@ object ConfusableGen {
         prompt.append("单词：")
         prompt.append(words.joinToString(", "))
 
-        val content = request(apiKey, prompt.toString(), minOf(200 + words.size * 55, 1200))
+        val content = Ai.chat(
+            ctx, null, prompt.toString(),
+            maxTokens = minOf(200 + words.size * 55, 1200),
+            temperature = 0.8,
+            readTimeout = 90000
+        )
         val s = content.indexOf('[')
         val e = content.lastIndexOf(']')
         if (s < 0 || e <= s) throw RuntimeException("返回格式不对")
@@ -126,39 +126,5 @@ object ConfusableGen {
             cur = t
         }
         return prev[m]
-    }
-
-    private fun request(apiKey: String, userPrompt: String, maxTokens: Int): String {
-        val conn = URL(API_URL).openConnection() as HttpURLConnection
-        conn.requestMethod = "POST"
-        conn.connectTimeout = 20000
-        conn.readTimeout = 90000
-        conn.doOutput = true
-        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        conn.setRequestProperty("Authorization", "Bearer " + apiKey)
-
-        val body = JSONObject()
-        body.put("model", "deepseek-chat")
-        body.put("stream", false)
-        body.put("temperature", 0.8)
-        body.put("max_tokens", maxTokens)
-        val msgs = JSONArray()
-        msgs.put(JSONObject().put("role", "user").put("content", userPrompt))
-        body.put("messages", msgs)
-
-        val writer = OutputStreamWriter(conn.outputStream, Charsets.UTF_8)
-        writer.write(body.toString())
-        writer.flush()
-        writer.close()
-
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-        if (code !in 200..299) throw RuntimeException("HTTP " + code + "：" + text.take(160))
-
-        val root = JSONObject(text)
-        val choices = root.getJSONArray("choices")
-        if (choices.length() == 0) throw RuntimeException("没有返回内容")
-        return choices.getJSONObject(0).getJSONObject("message").optString("content", "")
     }
 }
