@@ -125,12 +125,12 @@ object Prefs {
         sp(ctx).edit().putString("lan_ip", ip.trim()).apply()
     }
 
-    // 每个词的近义词缓存（同一个词只花一次 token）
+    // 每个词的近义词缓存（同一个词只花一次 token）；v2：条目带中文释义，旧缓存用 syn2_ 键隔离
     fun synonym(ctx: Context, word: String): String =
-        sp(ctx).getString("syn_" + word.lowercase(), "") ?: ""
+        sp(ctx).getString("syn2_" + word.lowercase(), "") ?: ""
 
     fun setSynonym(ctx: Context, word: String, v: String) {
-        sp(ctx).edit().putString("syn_" + word.lowercase(), v).apply()
+        sp(ctx).edit().putString("syn2_" + word.lowercase(), v).apply()
     }
 
     // 每个词的派生词缓存（同上，只查一次）

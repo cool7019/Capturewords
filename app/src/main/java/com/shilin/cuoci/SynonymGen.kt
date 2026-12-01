@@ -1,10 +1,8 @@
 package com.shilin.cuoci
 
-import org.json.JSONArray
-import org.json.JSONObject
-
 /**
  * 查近义词：结果按词缓存，同一个词永远只查一次。
+ * v2：每个条目都要求 AI 带上「词性. 中文释义」，本地词库查不到的词也不会只剩一个光秃秃的英文。
  */
 object SynonymGen {
 
@@ -22,19 +20,28 @@ object SynonymGen {
     }
 
     private fun ask(ctx: android.content.Context, word: String): List<String> {
-        val prompt = "请给出英语单词 \"$word\" 的 3-6 个意思最接近的同义词（只要单词原形，不要短语和解释）。" +
-            "只输出用逗号分隔的单词，不要任何其他内容。"
+        val prompt =
+            "给出英语单词 \"$word\" 的 3-6 个意思最接近的近义词。" +
+                "每一条都必须写成「单词 词性. 中文释义」，词性用 n./v./adj./adv. 这种缩写，例如：" +
+                "boating n. 乘船; cruising v. 巡航航行; navigating v. 领航导航。" +
+                "条目之间用分号分隔；只要单词和释义，不要短语、不要整句解释、不要例句。"
 
-        val content = Ai.chat(ctx, null, prompt, maxTokens = 60, temperature = 0.3, readTimeout = 40000)
+        val content = Ai.chat(ctx, null, prompt, maxTokens = 160, temperature = 0.3, readTimeout = 40000)
 
+        val headRe = Regex("^[*•·\\-\\d\\.、\\s]*([a-zA-Z][a-zA-Z'\\-]*(?:\\s+[a-zA-Z][a-zA-Z'\\-]*)?)\\s*(.*)$")
         return content
-            .replace("\n", ",")
-            .replace("，", ",")
-            .replace("、", ",")
-            .replace(".", "")
-            .split(",")
-            .map { it.trim().lowercase() }
-            .filter { it.isNotEmpty() && it.length < 20 && it.split(" ").size <= 2 }
+            .split(Regex("[;；,，、\n]+"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .mapNotNull { piece ->
+                val m = headRe.matchEntire(piece) ?: return@mapNotNull null
+                val head = m.groupValues[1].lowercase()
+                val tail = m.groupValues[2].trim().trimEnd('.', '。')
+                if (head.length < 2 || head.length > 18) return@mapNotNull null
+                if (head.split(" ").size > 2) return@mapNotNull null
+                if (head == word.lowercase()) return@mapNotNull null   // 别把原词自己当近义词
+                if (tail.isEmpty()) head else "$head  $tail"
+            }
             .distinct()
             .take(6)
     }

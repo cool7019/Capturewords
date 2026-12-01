@@ -268,13 +268,27 @@ object WordCard {
         }.start()
     }
 
-    private fun showResult(ctx: Context, word: String, list: List<String>) {        val sb = StringBuilder()
+    private fun showResult(ctx: Context, word: String, list: List<String>) {
+        val sb = StringBuilder()
+        val itemRe = Regex("^([a-zA-Z][a-zA-Z'\\-]*(?:\\s+[a-zA-Z][a-zA-Z'\\-]*)?)\\s+(.*)$")
         for (w in list) {
-            sb.append("· ").append(w)
-            val hit = WordBank.lookup(w)
-            if (hit != null && hit.meaning.isNotEmpty()) {
-                sb.append("  ").append(hit.meaning)
+            val m = itemRe.matchEntire(w)
+            val head: String
+            var gloss: String
+            if (m != null) {
+                head = m.groupValues[1].lowercase()
+                gloss = m.groupValues[2].trim()
+            } else {
+                head = w.lowercase()
+                gloss = ""
             }
+            // AI 没给释义的条目，再查本地词库补；两边都没有就不硬凑
+            if (gloss.isEmpty()) {
+                val hit = WordBank.lookup(head)
+                if (hit != null && hit.meaning.isNotEmpty()) gloss = hit.meaning
+            }
+            sb.append("· ").append(head)
+            if (gloss.isNotEmpty()) sb.append("  ").append(gloss)
             sb.append("\n")
         }
         AlertDialog.Builder(ctx)
