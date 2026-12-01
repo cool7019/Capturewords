@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
@@ -35,6 +36,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var tvKeyTip: TextView
     private lateinit var tvAiState: TextView
     private lateinit var rgProvider: RadioGroup
+    private lateinit var cbFallback: CheckBox
 
     override fun onCreate(savedInstanceState: Bundle?) {
         SkinManager.apply(this, true)
@@ -122,6 +124,13 @@ class SettingsActivity : AppCompatActivity() {
         tvKeyTip = findViewById(R.id.tvKeyTip)
         tvAiState = findViewById(R.id.tvAiState)
         rgProvider = findViewById(R.id.rgProvider)
+        cbFallback = findViewById(R.id.cbFallback)
+
+        cbFallback.isChecked = Prefs.autoFallback(this)
+        cbFallback.setOnCheckedChangeListener { _, on ->
+            Prefs.setAutoFallback(this, on)
+            renderState()
+        }
 
         loadProvider(Prefs.provider(this))
 
@@ -269,8 +278,12 @@ class SettingsActivity : AppCompatActivity() {
         val name = Ai.providerName(ctx)
         val modelName = Ai.model(ctx)
         val hasKey = Ai.key(ctx).isNotBlank()
+        val chain = Ai.fallbackChain(ctx)
+        val order = if (chain.size > 1) {
+            "\n备用顺序：" + chain.joinToString(" → ") { Ai.label(it) } + "（上一家失败才换下一家）"
+        } else ""
         tvAiState.text = "当前在用：" + name + " · 模型 " + modelName + " · " + Ai.endpointName(ctx) +
-            (if (hasKey) " · Key 已配置" else " · 还没填 Key")
+            (if (hasKey) " · Key 已配置" else " · 还没填 Key") + order
         tvAiState.setTextColor(if (hasKey) 0xFF1B7F28.toInt() else 0xFFB3261E.toInt())
     }
 

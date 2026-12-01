@@ -155,7 +155,10 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("关于错词捕手")
             .setMessage(
-                "v3.0\n\n" + "第三方接口（v3.0）：设置里新增「自定义接口」，任何 OpenAI 兼容的服务都能接——中转站、one-api / new-api 自建网关、" +
+                "v3.0.1\n\n" + "免费优先 + 自动降级（v3.0.1）：选「自定义接口」时，所有生成先烧免费额度；这一家限流、额度用完、" +
+                "Key 失效或连不上，就自动换下一家（混元 → DeepSeek），生成不会中断在半路。三家都没有 Key 才报错，" +
+                "报错里会逐家列出失败原因。不想降级可在设置里关掉那个勾。\n" +
+                "第三方接口（v3.0）：设置里新增「自定义接口」，任何 OpenAI 兼容的服务都能接——中转站、one-api / new-api 自建网关、" +
                 "llama.cpp、Ollama、各类开源聚合站。填接口地址（到 /v1 这一级）、Key、模型名三样即可；" +
                 "不知道模型叫什么就点「拉取模型名」，App 直接问接口要一份列表，点一下就填进去。" +
                 "地址容错：填 https://x.com、https://x.com/v1、https://x.com/v1/chat/completions 三种都能自动补全。\n" +

@@ -56,6 +56,15 @@
                 android:textSize="14sp" />
         </RadioGroup>
 
+        <CheckBox
+            android:id="@+id/cbFallback"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:checked="true"
+            android:text="优先用免费接口，用完/失败自动换下一家"
+            android:textSize="12sp" />
+
         <LinearLayout
             android:id="@+id/rowBase"
             android:layout_width="match_parent"

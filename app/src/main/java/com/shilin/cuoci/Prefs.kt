@@ -62,6 +62,13 @@ object Prefs {
         sp(ctx).edit().putString("custom_model", m.trim()).apply()
     }
 
+    /** 自定义接口失败/额度用完后，是否自动降级到混元、再用 DeepSeek。默认开 */
+    fun autoFallback(ctx: Context): Boolean = sp(ctx).getBoolean("auto_fallback", true)
+
+    fun setAutoFallback(ctx: Context, on: Boolean) {
+        sp(ctx).edit().putBoolean("auto_fallback", on).apply()
+    }
+
     fun skin(ctx: Context): Int = sp(ctx).getInt("skin", 0)
 
     fun setSkin(ctx: Context, s: Int) {

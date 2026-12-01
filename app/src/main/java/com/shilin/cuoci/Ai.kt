@@ -110,19 +110,86 @@ object Ai {
         temperature: Double = 0.7,
         readTimeout: Int = 120000
     ): String {
-        val k = key(ctx)
-        if (k.isBlank()) {
+        val chain = fallbackChain(ctx)
+        if (chain.isEmpty()) {
             throw RuntimeException("还没填 API Key。设置里选好服务商（DeepSeek / 腾讯混元 / 自定义接口）再填对应的 Key。")
         }
-        val isHy = provider(ctx) == PROVIDER_HUNYUAN
-        val isCustom = provider(ctx) == PROVIDER_CUSTOM
-        val url = when {
-            isCustom -> customUrl(ctx).ifBlank {
-                throw RuntimeException("还没填接口地址。设置里「自定义接口」那一栏填到 /v1 这一级，例如 https://你的域名/v1。")
+        val errs = StringBuilder()
+        for ((i, p) in chain.withIndex()) {
+            try {
+                val out = sendOnce(ctx, p, msgs, maxTokens, temperature, readTimeout)
+                lastUsed = p
+                return out
+            } catch (e: Exception) {
+                // 换下一家之前先记下这一家为什么失败，全部失败时一起报出来
+                if (errs.isNotEmpty()) errs.append("\n")
+                errs.append(label(p)).append("：").append(e.message ?: "请求失败")
+                if (i == chain.size - 1) break
             }
-            !isHy -> DS_URL
-            model(ctx).startsWith("hunyuan-") -> HY_URL
-            else -> TOKENHUB_URL
+        }
+        throw RuntimeException(errs.toString())
+    }
+
+    /** 上一次实际成功的服务商，给界面做提示用 */
+    var lastUsed: Int = -1
+        private set
+
+    fun label(p: Int): String = when (p) {
+        PROVIDER_HUNYUAN -> "腾讯混元"
+        PROVIDER_CUSTOM -> "自定义接口"
+        else -> "DeepSeek"
+    }
+
+    /**
+     * 实际要试的服务商顺序。
+     * 默认策略：选了「自定义接口」就先烧它（免费额度），用完了/挂了自动降级到混元、再降到 DeepSeek。
+     * 其他情况就只用当前选中的那一家；想关掉降级去设置里关「用完自动换下一家」。
+     */
+    fun fallbackChain(ctx: Context): List<Int> {
+        val primary = provider(ctx)
+        if (primary != PROVIDER_CUSTOM || !Prefs.autoFallback(ctx)) {
+            return if (keyOf(ctx, primary).isNotBlank()) listOf(primary) else emptyList()
+        }
+        val out = ArrayList<Int>()
+        for (p in intArrayOf(PROVIDER_CUSTOM, PROVIDER_HUNYUAN, PROVIDER_DEEPSEEK)) {
+            if (keyOf(ctx, p).isNotBlank()) out.add(p)
+        }
+        return out
+    }
+
+    private fun keyOf(ctx: Context, p: Int): String = when (p) {
+        PROVIDER_HUNYUAN -> Prefs.hunyuanKey(ctx)
+        PROVIDER_CUSTOM -> Prefs.customKey(ctx)
+        else -> Prefs.apiKey(ctx)
+    }
+
+    private fun modelOf(ctx: Context, p: Int): String = when (p) {
+        PROVIDER_HUNYUAN -> Prefs.hunyuanModel(ctx)
+        PROVIDER_CUSTOM -> Prefs.customModel(ctx)
+        else -> DS_MODEL
+    }
+
+    private fun urlOf(ctx: Context, p: Int, model: String): String = when (p) {
+        PROVIDER_CUSTOM -> customUrl(ctx).ifBlank { "" }
+        PROVIDER_HUNYUAN -> if (model.startsWith("hunyuan-")) HY_URL else TOKENHUB_URL
+        else -> DS_URL
+    }
+
+    /** 真正发一次请求 */
+    private fun sendOnce(
+        ctx: Context,
+        p: Int,
+        msgs: List<Pair<String, String>>,
+        maxTokens: Int,
+        temperature: Double,
+        readTimeout: Int
+    ): String {
+        val k = keyOf(ctx, p)
+        val model = modelOf(ctx, p)
+        val isHy = p == PROVIDER_HUNYUAN
+        val url = urlOf(ctx, p, model)
+        if (p == PROVIDER_CUSTOM && url.isBlank()) {
+            throw RuntimeException("还没填接口地址（设置里「自定义接口」那一栏，填到 /v1 这一级）")
         }
         val text: String
         val code: Int
@@ -136,14 +203,14 @@ object Ai {
             conn.setRequestProperty("Authorization", "Bearer " + k)
 
             val body = JSONObject()
-            body.put("model", model(ctx))
+            body.put("model", model)
             body.put("stream", false)
             body.put("temperature", temperature)
             body.put("max_tokens", maxTokens)
 
             // hy4 / hy3 这类 TokenHub 模型默认开着「深度思考」，推理内容会吃光 max_tokens，
             // 导致 content 为空。我们的任务都是结构化生成，直接关掉思考，省 token 也更快。
-            if (isHy && !model(ctx).startsWith("hunyuan-")) {
+            if (isHy && !model.startsWith("hunyuan-")) {
                 body.put("thinking", JSONObject().put("type", "disabled"))
             }
 
