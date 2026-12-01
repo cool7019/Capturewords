@@ -18,6 +18,9 @@ object Ai {
     const val PROVIDER_DEEPSEEK = 0
     const val PROVIDER_HUNYUAN = 1
 
+    /** 第三方 / 自建 OpenAI 兼容接口：地址、模型名都自己填 */
+    const val PROVIDER_CUSTOM = 2
+
     private const val DS_URL = "https://api.deepseek.com/chat/completions"
 
     /** 新版混元（hy4 / hy4-flash 等平台模型）走 TokenHub，广州站 */
@@ -31,22 +34,57 @@ object Ai {
     /** 默认用 hy4-flash：Hy4 系列最轻的一档，日常批量生成足够，便宜且快 */
     const val HY_MODEL_DEFAULT = "hy4-flash"
 
+    /** 第三方接口没填模型名时的兜底提示名（多数中转站都有 gpt-4o-mini 这类别名） */
+    const val CUSTOM_MODEL_DEFAULT = "gpt-4o-mini"
+
     /** 混元的模型名决定走哪个域名：hunyuan-* 走老入口，其余（hy4/hy3/平台模型）走 TokenHub */
     fun endpointName(ctx: Context): String {
+        if (provider(ctx) == PROVIDER_CUSTOM) return host(ctx)
         if (provider(ctx) != PROVIDER_HUNYUAN) return "api.deepseek.com"
         return if (model(ctx).startsWith("hunyuan-")) "api.hunyuan.cloud.tencent.com" else "tokenhub.tencentmaas.com"
     }
 
     fun provider(ctx: Context): Int = Prefs.provider(ctx)
 
-    fun providerName(ctx: Context): String =
-        if (provider(ctx) == PROVIDER_HUNYUAN) "腾讯混元" else "DeepSeek"
+    fun providerName(ctx: Context): String = when (provider(ctx)) {
+        PROVIDER_HUNYUAN -> "腾讯混元"
+        PROVIDER_CUSTOM -> "自定义接口"
+        else -> "DeepSeek"
+    }
 
-    fun model(ctx: Context): String =
-        if (provider(ctx) == PROVIDER_HUNYUAN) Prefs.hunyuanModel(ctx) else DS_MODEL
+    fun model(ctx: Context): String = when (provider(ctx)) {
+        PROVIDER_HUNYUAN -> Prefs.hunyuanModel(ctx)
+        PROVIDER_CUSTOM -> Prefs.customModel(ctx)
+        else -> DS_MODEL
+    }
 
-    fun key(ctx: Context): String =
-        if (provider(ctx) == PROVIDER_HUNYUAN) Prefs.hunyuanKey(ctx) else Prefs.apiKey(ctx)
+    fun key(ctx: Context): String = when (provider(ctx)) {
+        PROVIDER_HUNYUAN -> Prefs.hunyuanKey(ctx)
+        PROVIDER_CUSTOM -> Prefs.customKey(ctx)
+        else -> Prefs.apiKey(ctx)
+    }
+
+    /** 自定义接口的 base：用户可能填 https://x.com、https://x.com/v1、https://x.com/v1/chat/completions 三种，统一成 /chat/completions */
+    fun customUrl(ctx: Context): String {
+        var b = Prefs.customBase(ctx).trim()
+        if (b.isEmpty()) return ""
+        if (!b.startsWith("http://") && !b.startsWith("https://")) b = "https://" + b
+        b = b.trimEnd('/')
+        if (b.endsWith("/chat/completions")) return b
+        if (Regex(".*/v\\d+[a-z]?$").matches(b)) return b + "/chat/completions"
+        return b + "/v1/chat/completions"
+    }
+
+    /** 设置页显示用：只留域名 */
+    private fun host(ctx: Context): String {
+        val u = customUrl(ctx)
+        if (u.isEmpty()) return "还没填接口地址"
+        return try {
+            URL(u).host + "/v1"
+        } catch (e: Exception) {
+            u.removePrefix("https://").removePrefix("http://").substringBefore("/")
+        }
+    }
 
     fun available(ctx: Context): Boolean = key(ctx).isNotBlank()
 
@@ -74,10 +112,14 @@ object Ai {
     ): String {
         val k = key(ctx)
         if (k.isBlank()) {
-            throw RuntimeException("还没填 API Key。设置里选好「DeepSeek / 腾讯混元」再填对应的 Key。")
+            throw RuntimeException("还没填 API Key。设置里选好服务商（DeepSeek / 腾讯混元 / 自定义接口）再填对应的 Key。")
         }
         val isHy = provider(ctx) == PROVIDER_HUNYUAN
+        val isCustom = provider(ctx) == PROVIDER_CUSTOM
         val url = when {
+            isCustom -> customUrl(ctx).ifBlank {
+                throw RuntimeException("还没填接口地址。设置里「自定义接口」那一栏填到 /v1 这一级，例如 https://你的域名/v1。")
+            }
             !isHy -> DS_URL
             model(ctx).startsWith("hunyuan-") -> HY_URL
             else -> TOKENHUB_URL
@@ -160,15 +202,48 @@ object Ai {
         val hint = when {
             code == 401 || code == 403 ->
                 if (isHy) "（混元：Key 要在控制台创建，且 Key 与站点地域要一致——广州站和新加坡站的 Key 不通用）"
-                else "（DeepSeek：Key 无效或余额不足）"
+                else "（Key 无效、额度用完，或这个 Key 不能用当前模型分组）"
             code == 402 ->
-                if (isHy) "（TokenHub：这个模型服务没开通或额度不足，先去控制台开通 hy4-flash）" else ""
+                if (isHy) "（TokenHub：这个模型服务没开通或额度不足，先去控制台开通 hy4-flash）" else "（余额不足）"
             code == 404 ->
-                if (isHy) "（混元：模型名不对。TokenHub 用 hy4-flash / hy4 / hy3；老混元用 hunyuan-turbos-latest）" else ""
+                if (isHy) "（混元：模型名不对。TokenHub 用 hy4-flash / hy4 / hy3；老混元用 hunyuan-turbos-latest）"
+                else "（接口地址或模型名不对：地址填到 https://域名/v1，模型名去站点「模型列表」里抄）"
             code == 429 -> "（请求太频繁，等几秒再试）"
             else -> ""
         }
         return "HTTP " + code + "：" + msg + hint
+    }
+
+    /** 拉取这个接口支持的模型名（GET {base}/v1/models），用于设置页「拉取模型名」按钮 */
+    fun listModels(ctx: Context): List<String> {
+        val k = key(ctx)
+        if (k.isBlank()) throw RuntimeException("先填 Key 再拉取")
+        var base = customUrl(ctx)
+        if (base.isEmpty()) throw RuntimeException("先填接口地址")
+        base = base.removeSuffix("/chat/completions")   // 变成 .../v1
+        val text: String
+        val code: Int
+        try {
+            val conn = URL(base + "/models").openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 15000
+            conn.readTimeout = 30000
+            conn.setRequestProperty("Authorization", "Bearer " + k)
+            code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        } catch (e: IOException) {
+            throw RuntimeException("网络连不上：" + (e.message ?: "请求失败"))
+        }
+        if (code !in 200..299) throw RuntimeException("HTTP " + code + "：" + text.take(200))
+        val root = JSONObject(text)
+        val arr = root.optJSONArray("data") ?: throw RuntimeException("返回里没有 data 数组：" + text.take(160))
+        val out = ArrayList<String>()
+        for (i in 0 until arr.length()) {
+            val id = arr.optJSONObject(i)?.optString("id", "") ?: ""
+            if (id.isNotBlank()) out.add(id)
+        }
+        return out
     }
 
     /** 设置页「测试连接」用：只发一个极短请求 */

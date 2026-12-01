@@ -10,8 +10,8 @@ android {
         applicationId "com.shilin.cuoci"
         minSdk 30
         targetSdk 31
-        versionCode 22
-        versionName "2.9.1"
+        versionCode 23
+        versionName "3.0"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }

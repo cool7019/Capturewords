@@ -46,7 +46,42 @@
                 android:layout_weight="1"
                 android:text="腾讯混元 Hy4"
                 android:textSize="14sp" />
+
+            <RadioButton
+                android:id="@+id/rbCustom"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="自定义接口"
+                android:textSize="14sp" />
         </RadioGroup>
+
+        <LinearLayout
+            android:id="@+id/rowBase"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="接口地址"
+                android:textSize="13sp" />
+
+            <EditText
+                android:id="@+id/etBaseUrl"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:fontFamily="monospace"
+                android:hint="https://域名/v1"
+                android:inputType="textUri"
+                android:textSize="13sp" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/tvKeyLabel"
@@ -101,6 +136,18 @@
                 android:hint="hy4-flash"
                 android:inputType="text"
                 android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnFetchModel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:minWidth="0dp"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:text="拉取模型名"
+                android:textSize="12sp"
+                android:visibility="gone" />
         </LinearLayout>
 
         <LinearLayout

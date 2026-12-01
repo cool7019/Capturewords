@@ -24,9 +24,13 @@ class SettingsActivity : AppCompatActivity() {
 
     private lateinit var etKey: EditText
     private lateinit var etModel: EditText
+    private lateinit var etBaseUrl: EditText
     private lateinit var rbDeepSeek: RadioButton
     private lateinit var rbHunyuan: RadioButton
+    private lateinit var rbCustom: RadioButton
     private lateinit var rowModel: LinearLayout
+    private lateinit var rowBase: LinearLayout
+    private lateinit var btnFetchModel: Button
     private lateinit var tvKeyLabel: TextView
     private lateinit var tvKeyTip: TextView
     private lateinit var tvAiState: TextView
@@ -107,9 +111,13 @@ class SettingsActivity : AppCompatActivity() {
     private fun setupAi() {
         etKey = findViewById(R.id.etApiKey)
         etModel = findViewById(R.id.etModel)
+        etBaseUrl = findViewById(R.id.etBaseUrl)
         rbDeepSeek = findViewById(R.id.rbDeepSeek)
         rbHunyuan = findViewById(R.id.rbHunyuan)
+        rbCustom = findViewById(R.id.rbCustom)
         rowModel = findViewById(R.id.rowModel)
+        rowBase = findViewById(R.id.rowBase)
+        btnFetchModel = findViewById(R.id.btnFetchModel)
         tvKeyLabel = findViewById(R.id.tvKeyLabel)
         tvKeyTip = findViewById(R.id.tvKeyTip)
         tvAiState = findViewById(R.id.tvAiState)
@@ -119,12 +127,59 @@ class SettingsActivity : AppCompatActivity() {
 
         rgProvider.setOnCheckedChangeListener { _, checkedId ->
             if (checkedId == -1) return@setOnCheckedChangeListener
-            val target = if (checkedId == R.id.rbHunyuan) Ai.PROVIDER_HUNYUAN else Ai.PROVIDER_DEEPSEEK
+            val target = when (checkedId) {
+                R.id.rbHunyuan -> Ai.PROVIDER_HUNYUAN
+                R.id.rbCustom -> Ai.PROVIDER_CUSTOM
+                else -> Ai.PROVIDER_DEEPSEEK
+            }
             if (target == Prefs.provider(this)) return@setOnCheckedChangeListener
             // 切走之前，把当前这家的输入先存下来，免得丢 Key
             persistCurrent(false)
             Prefs.setProvider(this, target)
             loadProvider(target)
+        }
+
+        // 拉取模型名：GET {base}/v1/models，把结果列出来让用户点选，比自己手抄省事
+        btnFetchModel.setOnClickListener {
+            val k = etKey.text.toString().trim()
+            if (k.isEmpty()) {
+                Toast.makeText(this, "先填 Key 再拉取", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            persistCurrent(true)
+            btnFetchModel.isEnabled = false
+            btnFetchModel.text = "拉取中…"
+            Thread {
+                var list: List<String>? = null
+                var err: String? = null
+                try {
+                    list = Ai.listModels(this)
+                } catch (e: Exception) {
+                    err = e.message ?: "未知错误"
+                }
+                val got = list
+                runOnUiThread {
+                    btnFetchModel.isEnabled = true
+                    btnFetchModel.text = "拉取模型名"
+                    if (err != null) {
+                        AlertDialog.Builder(this).setTitle("拉取失败").setMessage(err)
+                            .setPositiveButton("好", null).show()
+                    } else if (got.isNullOrEmpty()) {
+                        Toast.makeText(this, "这个接口没返回任何模型", Toast.LENGTH_LONG).show()
+                    } else {
+                        val shown = got.take(80).toTypedArray()
+                        AlertDialog.Builder(this)
+                            .setTitle("选一个模型（共 " + got.size + " 个）")
+                            .setItems(shown) { _, i ->
+                                etModel.setText(shown[i])
+                                persistCurrent(true)
+                                Toast.makeText(this, "已选 " + shown[i], Toast.LENGTH_SHORT).show()
+                            }
+                            .setNegativeButton("取消", null)
+                            .show()
+                    }
+                }
+            }.start()
         }
 
         findViewById<Button>(R.id.btnSave).setOnClickListener {
@@ -148,34 +203,63 @@ class SettingsActivity : AppCompatActivity() {
     private fun persistCurrent(allowEmpty: Boolean) {
         val k = etKey.text.toString().trim()
         if (!allowEmpty && k.isEmpty()) return
-        if (Prefs.provider(this) == Ai.PROVIDER_HUNYUAN) {
-            Prefs.setHunyuanKey(this, k)
-            val m = etModel.text.toString().trim()
-            Prefs.setHunyuanModel(this, if (m.isEmpty()) Ai.HY_MODEL_DEFAULT else m)
-        } else {
-            Prefs.setApiKey(this, k)
+        when (Prefs.provider(this)) {
+            Ai.PROVIDER_HUNYUAN -> {
+                Prefs.setHunyuanKey(this, k)
+                val m = etModel.text.toString().trim()
+                Prefs.setHunyuanModel(this, if (m.isEmpty()) Ai.HY_MODEL_DEFAULT else m)
+            }
+            Ai.PROVIDER_CUSTOM -> {
+                Prefs.setCustomKey(this, k)
+                Prefs.setCustomBase(this, etBaseUrl.text.toString().trim())
+                val m = etModel.text.toString().trim()
+                Prefs.setCustomModel(this, if (m.isEmpty()) Ai.CUSTOM_MODEL_DEFAULT else m)
+            }
+            else -> Prefs.setApiKey(this, k)
         }
         renderState()
     }
 
     private fun loadProvider(p: Int) {
         val isHy = p == Ai.PROVIDER_HUNYUAN
-        rbDeepSeek.isChecked = !isHy
+        val isCustom = p == Ai.PROVIDER_CUSTOM
+        rbDeepSeek.isChecked = !isHy && !isCustom
         rbHunyuan.isChecked = isHy
-        rowModel.visibility = if (isHy) View.VISIBLE else View.GONE
+        rbCustom.isChecked = isCustom
+        rowModel.visibility = if (isHy || isCustom) View.VISIBLE else View.GONE
+        rowBase.visibility = if (isCustom) View.VISIBLE else View.GONE
+        btnFetchModel.visibility = if (isCustom) View.VISIBLE else View.GONE
 
-        if (isHy) {
-            tvKeyLabel.text = "腾讯混元 / TokenHub API Key"
-            tvKeyTip.text = "hy4-flash 走 TokenHub 广州站（tokenhub.tencentmaas.com），Key 在控制台「API Key」页创建，并要先开通 hy4-flash 这个模型；App 会自动关闭 hy4 的「深度思考」（否则小请求会被思考吃光、返回空内容）。填 hunyuan- 开头的模型名会自动切回老混元入口。"
-            etKey.hint = "混元 / TokenHub 的 API Key"
-            etKey.setText(Prefs.hunyuanKey(this))
-            etModel.setText(Prefs.hunyuanModel(this))
-        } else {
-            tvKeyLabel.text = "DeepSeek API Key"
-            tvKeyTip.text = "在 platform.deepseek.com 创建，形如 sk-xxxxxxxx。只保存在本机。"
-            etKey.hint = "sk-..."
-            etKey.setText(Prefs.apiKey(this))
-            etModel.setText("")
+        when {
+            isHy -> {
+                tvKeyLabel.text = "腾讯混元 / TokenHub API Key"
+                tvKeyTip.text = "hy4-flash 走 TokenHub 广州站（tokenhub.tencentmaas.com），Key 在控制台「API Key」页创建，并要先开通 hy4-flash 这个模型；App 会自动关闭 hy4 的「深度思考」（否则小请求会被思考吃光、返回空内容）。填 hunyuan- 开头的模型名会自动切回老混元入口。"
+                etKey.hint = "混元 / TokenHub 的 API Key"
+                etKey.setText(Prefs.hunyuanKey(this))
+                etModel.setText(Prefs.hunyuanModel(this))
+                etBaseUrl.setText("")
+            }
+            isCustom -> {
+                tvKeyLabel.text = "第三方 / 自建接口 API Key"
+                tvKeyTip.text = "任何 OpenAI 兼容的接口都行：中转站、one-api / new-api 自建网关、llama.cpp、Ollama、各类开源聚合站。" +
+                    "接口地址填到 /v1 这一级（如 https://你的域名/v1），App 自己补 /chat/completions；" +
+                    "不确定模型名就点「拉取模型名」，直接从接口拿列表点选。Key 只存在本机。"
+                etKey.hint = "sk-..."
+                etKey.setText(Prefs.customKey(this))
+                // 首次进来给一个能直接用的默认地址（ChatAnywhere 的 GitHub 免费 Key 站点），可改
+                val b = Prefs.customBase(this)
+                etBaseUrl.setText(if (b.isBlank()) "https://api.chatanywhere.tech/v1" else b)
+                etModel.hint = "gpt-4o-mini"
+                etModel.setText(Prefs.customModel(this))
+            }
+            else -> {
+                tvKeyLabel.text = "DeepSeek API Key"
+                tvKeyTip.text = "在 platform.deepseek.com 创建，形如 sk-xxxxxxxx。只保存在本机。"
+                etKey.hint = "sk-..."
+                etKey.setText(Prefs.apiKey(this))
+                etModel.setText("")
+                etBaseUrl.setText("")
+            }
         }
         renderState()
     }

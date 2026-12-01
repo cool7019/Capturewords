@@ -39,6 +39,29 @@ object Prefs {
         sp(ctx).edit().putString("hunyuan_model", m.trim()).apply()
     }
 
+    // ---------- 第三方自定义接口（任意 OpenAI 兼容站：中转站 / 开源网关 / 本地 llama.cpp 等）----------
+    fun customKey(ctx: Context): String = sp(ctx).getString("custom_key", "") ?: ""
+
+    fun setCustomKey(ctx: Context, k: String) {
+        sp(ctx).edit().putString("custom_key", k.trim()).apply()
+    }
+
+    /** 只填到 /v1 这一级，App 自己补 /chat/completions */
+    fun customBase(ctx: Context): String = sp(ctx).getString("custom_base", "") ?: ""
+
+    fun setCustomBase(ctx: Context, u: String) {
+        sp(ctx).edit().putString("custom_base", u.trim()).apply()
+    }
+
+    fun customModel(ctx: Context): String {
+        val m = sp(ctx).getString("custom_model", "") ?: ""
+        return if (m.isBlank()) Ai.CUSTOM_MODEL_DEFAULT else m
+    }
+
+    fun setCustomModel(ctx: Context, m: String) {
+        sp(ctx).edit().putString("custom_model", m.trim()).apply()
+    }
+
     fun skin(ctx: Context): Int = sp(ctx).getInt("skin", 0)
 
     fun setSkin(ctx: Context, s: Int) {
