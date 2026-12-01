@@ -106,8 +106,12 @@ object ExamGen {
         user.append("paras 必须正好 15 项，statements 必须正好 10 项，a 只能是单个大写字母。\n")
         user.append("why 只写解析正文，不要以「解析：」或「中文解析：」开头。")
 
-        val raw = Ai.chat(ctx, sys, user.toString(), if (six) 3600 else 3200, 0.7, 180000)
-        val o = JSONObject(trimJson(raw))
+        val raw = Ai.chat(ctx, sys, user.toString(), if (six) 4000 else 3600, 0.7, 180000)
+        val o = try {
+            JSONObject(trimJson(raw))
+        } catch (e: Exception) {
+            throw RuntimeException("长篇阅读内容被截断或格式不完整，重试一次；题量大时建议只生成长篇阅读。原始错误：" + e.message)
+        }
         val paras = ArrayList<String>()
         val pa = o.optJSONArray("paras")
         if (pa != null) for (i in 0 until pa.length()) paras.add(pa.optString(i))
@@ -122,44 +126,53 @@ object ExamGen {
 
     // ================= 仔细阅读 =================
 
+    /**
+     * 仔细阅读拆成两篇分别调用（v3.0.3）：一篇正文 + 5 题 + 选项 + 中文解析，
+     * 单篇输出约 1500 token，比两篇塞一次更不容易被长度截断；某一篇失败也只重跑那一篇。
+     */
     fun genCare(ctx: Context, lv: Int, words: List<String> = emptyList()): List<Care> {
+        val out = ArrayList<Care>()
+        out.add(genCareOne(ctx, lv, words, 1, "Passage One"))
+        out.add(genCareOne(ctx, lv, words, 2, "Passage Two"))
+        return out
+    }
+
+    private fun genCareOne(ctx: Context, lv: Int, words: List<String>, nth: Int, label: String): Care {
         val six = lv == LV6
         val sys = "你是中国大学英语四六级考试的命题专家。只输出严格 JSON，不要 markdown 代码块，不要任何解释文字。"
         val user = StringBuilder()
-        user.append("请原创一套大学英语").append(levelName(lv)).append("考试「仔细阅读」题（Section C 题型）。\n")
+        user.append("请原创一套大学英语").append(levelName(lv)).append("考试「仔细阅读」题（Section C 题型）中的第 ").append(nth).append(" 篇短文。\n")
         user.append("硬性要求：\n")
-        user.append("1. 两篇短文（Passage One / Passage Two），题材不同，都不能是鸡汤或故事，要像真题：说明文或议论文，有数据、有观点、有转折。\n")
+        user.append("1. 一篇说明文或议论文，题材不能是鸡汤或故事，要像真题：有数据、有观点、有转折。\n")
         if (six) {
-            user.append("2. 每篇 400–450 词，3–4 段；每篇至少 3 个长难句，词汇以六级大纲为主。\n")
+            user.append("2. 400–450 词，3–4 段；至少 3 个长难句，词汇以六级大纲为主。\n")
         } else {
-            user.append("2. 每篇 300–360 词，3 段；句子控制在中长句，词汇以四级大纲为主。\n")
+            user.append("2. 300–360 词，3 段；句子控制在中长句，词汇以四级大纲为主。\n")
         }
-        user.append("4. 每篇配 5 道单项选择题，共 10 题（题号 46–55）。题干要问主旨、细节、推断、词义、作者态度中的不同维度，不能全是细节题。\n")
+        user.append("4. 配 5 道单项选择题（题号在 46–55 范围内）。题干要问主旨、细节、推断、词义、作者态度中的不同维度，不能全是细节题。\n")
         user.append("5. 每个选项 A–D 长度接近；错误项要设三种迷惑：原文有词但意思相反、偷换范围、无关但合理。正确项必须是原文的同义改写，不能照抄。\n")
         user.append(poolBlock(words, six))
         user.append("6. JSON 结构严格如下，字段名不得改：\n")
-        user.append("{\"passages\":[{\"title\":\"Passage One\",\"body\":\"第一段…\\n\\n第二段…\",\"questions\":[{\"q\":\"题干英文\",\"opts\":[\"A. …\",\"B. …\",\"C. …\",\"D. …\"],\"a\":\"B\",\"why\":\"正确项对应原文哪句，错误项错在哪\"}]}]}\n")
-        user.append("passages 必须正好 2 项，每项 questions 必须正好 5 项，a 只能是 A/B/C/D。body 用 \\n\\n 分段。\n")
+        user.append("{\"title\":\"").append(label).append("\",\"body\":\"第一段…\\n\\n第二段…\",\"questions\":[{\"q\":\"题干英文\",\"opts\":[\"A. …\",\"B. …\",\"C. …\",\"D. …\"],\"a\":\"B\",\"why\":\"正确项对应原文哪句，错误项错在哪\"}]}\n")
+        user.append("questions 必须正好 5 项，a 只能是 A/B/C/D。body 用 \\n\\n 分段。\n")
         user.append("why 只写解析正文，不要以「解析：」或「中文解析：」开头。")
 
-        val raw = Ai.chat(ctx, sys, user.toString(), if (six) 3000 else 2600, 0.7, 180000)
-        val o = JSONObject(trimJson(raw))
-        val out = ArrayList<Care>()
-        val pa = o.optJSONArray("passages")
-        if (pa != null) for (i in 0 until pa.length()) {
-            val p = pa.optJSONObject(i) ?: continue
-            val qs = ArrayList<Q>()
-            val qa = p.optJSONArray("questions")
-            if (qa != null) for (j in 0 until qa.length()) {
-                val q = qa.optJSONObject(j) ?: continue
-                val opts = ArrayList<String>()
-                val oa = q.optJSONArray("opts")
-                if (oa != null) for (k in 0 until oa.length()) opts.add(oa.optString(k))
-                qs.add(Q(cleanStem(q.optString("q")), opts, q.optString("a").trim().uppercase(), q.optString("why")))
-            }
-            out.add(Care(p.optString("title"), p.optString("body"), qs))
+        val raw = Ai.chat(ctx, sys, user.toString(), if (six) 1900 else 1700, 0.7, 120000)
+        val o = try {
+            JSONObject(trimJson(raw))
+        } catch (e: Exception) {
+            throw RuntimeException("第 $nth 篇题目内容被截断或格式不完整，重试一次；题量大时建议分开生成。原始错误：" + e.message)
         }
-        return out
+        val qs = ArrayList<Q>()
+        val qa = o.optJSONArray("questions")
+        if (qa != null) for (j in 0 until qa.length()) {
+            val q = qa.optJSONObject(j) ?: continue
+            val opts = ArrayList<String>()
+            val oa = q.optJSONArray("opts")
+            if (oa != null) for (k in 0 until oa.length()) opts.add(oa.optString(k))
+            qs.add(Q(cleanStem(q.optString("q")), opts, q.optString("a").trim().uppercase(), q.optString("why")))
+        }
+        return Care(o.optString("title").ifBlank { label }, o.optString("body"), qs)
     }
 
     /** 模型常把题号写进题干（"43. Spending…"），导出时又会再补一次题号，所以先在解析阶段去掉。 */

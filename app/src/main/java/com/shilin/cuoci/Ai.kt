@@ -241,6 +241,12 @@ object Ai {
             ?: throw RuntimeException("返回里没有 choices，可能是该模型不支持这个接口")
         if (choices.length() == 0) throw RuntimeException("返回里没有内容")
         val content = choices.getJSONObject(0).optJSONObject("message")?.optString("content", "") ?: ""
+        val finish = choices.getJSONObject(0).optString("finish_reason", "")
+        if (finish == "length") {
+            throw RuntimeException(
+                "输出被长度截断：模型写到一半就停了。套题题量大，建议分开只生成「长篇阅读」或「仔细阅读」，或重试一次。"
+            )
+        }
         if (content.isBlank()) {
             val reasoning = choices.getJSONObject(0).optJSONObject("message")?.optString("reasoning_content", "") ?: ""
             if (reasoning.isNotBlank()) {
