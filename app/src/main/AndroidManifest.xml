@@ -31,6 +31,13 @@
             android:theme="@style/Theme.CaptureWords.Sub" />
 
         <activity
+            android:name=".ModelTestActivity"
+            android:exported="false"
+            android:label="模型连通性检测"
+            android:parentActivityName=".SettingsActivity"
+            android:theme="@style/Theme.CaptureWords.Sub" />
+
+        <activity
             android:name=".PetActivity"
             android:exported="false"
             android:label="我的宠物"

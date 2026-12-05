@@ -128,7 +128,6 @@
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:visibility="gone">
-
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
@@ -180,6 +179,15 @@
                 android:layout_weight="1"
                 android:text="测试连接" />
         </LinearLayout>
+
+        <Button
+            android:id="@+id/btnScanModels"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="检测所有模型能否使用（自动测速）"
+            android:textSize="13sp"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/tvAiState"

@@ -182,10 +182,11 @@ object Ai {
         msgs: List<Pair<String, String>>,
         maxTokens: Int,
         temperature: Double,
-        readTimeout: Int
+        readTimeout: Int,
+        modelOverride: String? = null
     ): String {
         val k = keyOf(ctx, p)
-        val model = modelOf(ctx, p)
+        val model = modelOverride ?: modelOf(ctx, p)
         val isHy = p == PROVIDER_HUNYUAN
         val url = urlOf(ctx, p, model)
         if (p == PROVIDER_CUSTOM && url.isBlank()) {
@@ -241,7 +242,7 @@ object Ai {
         val choices = root.optJSONArray("choices")
             ?: throw RuntimeException("返回里没有 choices，可能是该模型不支持这个接口")
         if (choices.length() == 0) throw RuntimeException("返回里没有内容")
-        val content = choices.getJSONObject(0).optJSONObject("message")?.optString("content", "") ?: ""
+        val content = stripThink(choices.getJSONObject(0).optJSONObject("message")?.optString("content", "") ?: "")
         val finish = choices.getJSONObject(0).optString("finish_reason", "")
         if (finish == "length") {
             throw RuntimeException(
@@ -261,6 +262,13 @@ object Ai {
         }
         return content.trim()
     }
+
+    /**
+     * 有些模型（minimax-m3 这类）把思考过程直接写进 content，形如 <think>…</think>可用。
+     * 不剥掉的话，短文、例句、JSON 里都会混进一段英文推理，很脏。
+     */
+    private fun stripThink(s: String): String =
+        s.replace(Regex("(?is)<think>.*?</think>"), "").replace(Regex("(?is)^\\s*</think>"), "").trim()
 
     /** 把各家的错误 JSON 翻成一句人话 */
     private fun describeError(code: Int, body: String, isHy: Boolean): String {
@@ -366,4 +374,48 @@ object Ai {
         chat(ctx, null, "只回复两个字：可用", maxTokens = 400, temperature = 0.1, readTimeout = 60000)
             .replace("\n", " ")
             .take(40)
+
+    /** 拉不到模型列表时，测这几个常用的（v3.2 连通性检测的兜底清单） */
+    val FALLBACK_MODELS = listOf(
+        "hy4", "hy4-flash", "hy3", "glm-5.4", "deepseek/deepseek-flash",
+        "minimax-m4", "step-5", "kimi-k3.1-pro"
+    )
+
+    /** 一个模型的探活结果：能不能用、多久、不能用的原因 */
+    class Probe(val model: String, val ok: Boolean, val ms: Long, val note: String)
+
+    /**
+     * 给指定模型发一个极小请求，看它到底能不能用。
+     * max_tokens 给 500：glm-5.x / minimax 这类会先思考几百字，给少了正文就空了，会误判成“不能用”。
+     */
+    fun probeOne(ctx: Context, p: Int, model: String): Probe {
+        val t0 = System.currentTimeMillis()
+        return try {
+            val out = sendOnce(
+                ctx, p,
+                listOf("user" to "只回复两个字：可用"),
+                maxTokens = 500, temperature = 0.1, readTimeout = 90000,
+                modelOverride = model
+            )
+            val ms = System.currentTimeMillis() - t0
+            if (out.isBlank()) Probe(model, false, ms, "返回空内容") else Probe(model, true, ms, out.take(12))
+        } catch (e: Exception) {
+            val ms = System.currentTimeMillis() - t0
+            Probe(model, false, ms, shortErr(e.message ?: "请求失败"))
+        }
+    }
+
+    /** 错误信息压成一行，列表里放得下 */
+    private fun shortErr(s: String): String {
+        val one = s.replace("\n", " ").trim()
+        return if (one.length > 42) one.take(42) + "…" else one
+    }
+
+    /** 把测出来的模型设成当前服务商正在用的那个 */
+    fun applyModel(ctx: Context, p: Int, model: String) {
+        when (p) {
+            PROVIDER_HUNYUAN -> Prefs.setHunyuanModel(ctx, model)
+            PROVIDER_CUSTOM -> Prefs.setCustomModel(ctx, model)
+        }
+    }
 }

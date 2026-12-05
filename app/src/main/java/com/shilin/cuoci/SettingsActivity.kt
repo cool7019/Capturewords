@@ -37,6 +37,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var tvAiState: TextView
     private lateinit var rgProvider: RadioGroup
     private lateinit var cbFallback: CheckBox
+    private lateinit var btnScanModels: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         SkinManager.apply(this, true)
@@ -125,6 +126,11 @@ class SettingsActivity : AppCompatActivity() {
         tvAiState = findViewById(R.id.tvAiState)
         rgProvider = findViewById(R.id.rgProvider)
         cbFallback = findViewById(R.id.cbFallback)
+        btnScanModels = findViewById(R.id.btnScanModels)
+        btnScanModels.setOnClickListener {
+            persistCurrent(true)
+            startActivity(Intent(this, ModelTestActivity::class.java))
+        }
 
         cbFallback.isChecked = Prefs.autoFallback(this)
         cbFallback.setOnCheckedChangeListener { _, on ->
@@ -243,6 +249,7 @@ class SettingsActivity : AppCompatActivity() {
         rowBase.visibility = if (isCustom) View.VISIBLE else View.GONE
         // 混元 / 自定义都能拉模型名（TokenHub 一个 Key 挂着上百个模型，手抄模型名不现实）
         btnFetchModel.visibility = if (isHy || isCustom) View.VISIBLE else View.GONE
+        btnScanModels.visibility = if (isHy || isCustom) View.VISIBLE else View.GONE
 
         when {
             isHy -> {
