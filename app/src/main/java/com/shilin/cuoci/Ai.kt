@@ -208,9 +208,10 @@ object Ai {
             body.put("temperature", temperature)
             body.put("max_tokens", maxTokens)
 
-            // hy4 / hy3 这类 TokenHub 模型默认开着「深度思考」，推理内容会吃光 max_tokens，
+            // hy4 / hy3 这类 TokenHub 自家模型默认开着「深度思考」，推理内容会吃光 max_tokens，
             // 导致 content 为空。我们的任务都是结构化生成，直接关掉思考，省 token 也更快。
-            if (isHy && !model.startsWith("hunyuan-")) {
+            // 注意只对 hy 系发这个字段：glm / minimax / step / kimi 收到它直接 400。
+            if (isHy && needsThinkingOff(model)) {
                 body.put("thinking", JSONObject().put("type", "disabled"))
             }
 
@@ -287,13 +288,20 @@ object Ai {
         return "HTTP " + code + "：" + msg + hint
     }
 
-    /** 拉取这个接口支持的模型名（GET {base}/v1/models），用于设置页「拉取模型名」按钮 */
+    /**
+     * 拉取当前服务商支持的模型名（GET {base}/v1/models），用于设置页「拉取模型名」按钮。
+     * v3.1：混元/TokenHub 也能拉（它一个 Key 下面挂了 159 个模型，聊天类只是其中一部分），
+     * 并且把画图、视频、3D、语音、向量这些非聊天模型滤掉——它们在 App 里选不了，混进列表只会干扰。
+     */
     fun listModels(ctx: Context): List<String> {
         val k = key(ctx)
         if (k.isBlank()) throw RuntimeException("先填 Key 再拉取")
-        var base = customUrl(ctx)
-        if (base.isEmpty()) throw RuntimeException("先填接口地址")
-        base = base.removeSuffix("/chat/completions")   // 变成 .../v1
+        val base = when (provider(ctx)) {
+            PROVIDER_HUNYUAN -> "https://tokenhub.tencentmaas.com/v1"
+            PROVIDER_CUSTOM -> customUrl(ctx).removeSuffix("/chat/completions")
+            else -> "https://api.deepseek.com/v1"
+        }
+        if (base.isBlank()) throw RuntimeException("先填接口地址")
         val text: String
         val code: Int
         try {
@@ -311,17 +319,51 @@ object Ai {
         if (code !in 200..299) throw RuntimeException("HTTP " + code + "：" + text.take(200))
         val root = JSONObject(text)
         val arr = root.optJSONArray("data") ?: throw RuntimeException("返回里没有 data 数组：" + text.take(160))
-        val out = ArrayList<String>()
+        val all = ArrayList<String>()
         for (i in 0 until arr.length()) {
             val id = arr.optJSONObject(i)?.optString("id", "") ?: ""
-            if (id.isNotBlank()) out.add(id)
+            if (id.isNotBlank()) all.add(id)
         }
-        return out
+        // 自定义接口可能本来就是只做聊天的中转站，滤太狠会把人家的模型名滤没，所以只对混元过滤
+        if (provider(ctx) != PROVIDER_HUNYUAN) return all
+        val chat = all.filter { isChatModel(it) }
+        val rec = chat.filter { isRecommended(it) }
+        return (rec + chat.filterNot { isRecommended(it) }).distinct()
     }
 
-    /** 设置页「测试连接」用：只发一个极短请求 */
+    /** TokenHub 上哪些是能对话的模型：按名字里的非聊天关键词排除（画图/视频/3D/语音/向量） */
+    fun isChatModel(id: String): Boolean {
+        val s = id.lowercase()
+        val bad = listOf(
+            "video", "image", "asr", "tts", "speech", "music", "voice", "dubbing", "simulmt",
+            "embedding", "3d", "polygen", "retopo", "rigging", "texture", "-uv", "motion",
+            "format", "component", "panorama", "scene", "previs", "vega", "nomas", "role",
+            "hidream", "seedream", "kling", "vidu", "pixverse", "tripo", "miora", "hi3d",
+            "mureka", "indextts", "tenlai", "wand", "hy-mt", "mt2", "smartsegment", "speech"
+        )
+        return bad.none { s.contains(it) }
+    }
+
+    /** 推荐优先：这几个在四六级生成任务上实测可用、性价比合适 */
+    fun isRecommended(id: String): Boolean {
+        val s = id.lowercase()
+        return s == "hy4" || s == "hy4-flash" || s == "hy3" || s == "hy4-preview" ||
+            s.startsWith("glm-5") || s.startsWith("deepseek/") || s.startsWith("deepseek-v4") ||
+            s.startsWith("minimax-m") || s.startsWith("step-") || s.startsWith("kimi-k")
+    }
+
+    /**
+     * 只有混元自家的 hy 系模型需要显式关「深度思考」。
+     * 别的模型（glm / minimax / step / kimi / deepseek）带上这个字段会被服务端直接 400。
+     */
+    private fun needsThinkingOff(model: String): Boolean {
+        val s = model.lowercase()
+        return s.startsWith("hy4") || s.startsWith("hy3")
+    }
+
+    /** 设置页「测试连接」用：只发一个极短请求。思考型模型会先思考，token 给少了会空返回，所以给 400 */
     fun test(ctx: Context): String =
-        chat(ctx, null, "只回复两个字：可用", maxTokens = 20, temperature = 0.1, readTimeout = 30000)
+        chat(ctx, null, "只回复两个字：可用", maxTokens = 400, temperature = 0.1, readTimeout = 60000)
             .replace("\n", " ")
             .take(40)
 }

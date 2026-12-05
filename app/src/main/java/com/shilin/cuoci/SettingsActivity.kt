@@ -176,9 +176,13 @@ class SettingsActivity : AppCompatActivity() {
                     } else if (got.isNullOrEmpty()) {
                         Toast.makeText(this, "这个接口没返回任何模型", Toast.LENGTH_LONG).show()
                     } else {
-                        val shown = got.take(80).toTypedArray()
+                        val shown = got.take(120).toTypedArray()
+                        val title = if (Prefs.provider(this) == Ai.PROVIDER_HUNYUAN)
+                            "选一个模型（聊天类共 " + got.size + " 个，推荐在前）"
+                        else
+                            "选一个模型（共 " + got.size + " 个）"
                         AlertDialog.Builder(this)
-                            .setTitle("选一个模型（共 " + got.size + " 个）")
+                            .setTitle(title)
                             .setItems(shown) { _, i ->
                                 etModel.setText(shown[i])
                                 persistCurrent(true)
@@ -237,14 +241,19 @@ class SettingsActivity : AppCompatActivity() {
         rbCustom.isChecked = isCustom
         rowModel.visibility = if (isHy || isCustom) View.VISIBLE else View.GONE
         rowBase.visibility = if (isCustom) View.VISIBLE else View.GONE
-        btnFetchModel.visibility = if (isCustom) View.VISIBLE else View.GONE
+        // 混元 / 自定义都能拉模型名（TokenHub 一个 Key 挂着上百个模型，手抄模型名不现实）
+        btnFetchModel.visibility = if (isHy || isCustom) View.VISIBLE else View.GONE
 
         when {
             isHy -> {
                 tvKeyLabel.text = "腾讯混元 / TokenHub API Key"
-                tvKeyTip.text = "hy4-flash 走 TokenHub 广州站（tokenhub.tencentmaas.com），Key 在控制台「API Key」页创建，并要先开通 hy4-flash 这个模型；App 会自动关闭 hy4 的「深度思考」（否则小请求会被思考吃光、返回空内容）。填 hunyuan- 开头的模型名会自动切回老混元入口。"
+                tvKeyTip.text = "TokenHub（tokenhub.tencentmaas.com）一个 Key 下面挂着上百个模型：hy4、hy3、glm-5.x、DeepSeek、Kimi、MiniMax、Step 等，" +
+                    "点「拉取模型名」可以直接把能对话的模型列出来点选，不同模型的价格和水平差很多，按需换。" +
+                    "hy4 / hy3 会自动关掉「深度思考」（否则短任务会被思考吃光、返回空内容）；glm / minimax / step / kimi 这类模型不能带这个参数，App 会自动区分。" +
+                    "选思考型模型（如 glm-5.x）时生成会先思考、慢几秒且更费 token，日常建议 hy4 或 deepseek 系。"
                 etKey.hint = "混元 / TokenHub 的 API Key"
                 etKey.setText(Prefs.hunyuanKey(this))
+                etModel.hint = "hy4-flash"
                 etModel.setText(Prefs.hunyuanModel(this))
                 etBaseUrl.setText("")
             }
