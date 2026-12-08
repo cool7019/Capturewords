@@ -12,6 +12,7 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
+        android:usesCleartextTraffic="true"
         android:theme="@style/Theme.CaptureWords">
 
         <activity
@@ -34,6 +35,13 @@
             android:name=".ModelTestActivity"
             android:exported="false"
             android:label="模型连通性检测"
+            android:parentActivityName=".SettingsActivity"
+            android:theme="@style/Theme.CaptureWords.Sub" />
+
+        <activity
+            android:name=".CloudSyncActivity"
+            android:exported="false"
+            android:label="云同步详情"
             android:parentActivityName=".SettingsActivity"
             android:theme="@style/Theme.CaptureWords.Sub" />
 

@@ -1,0 +1,361 @@
+package com.shilin.cuoci
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.Executors
+
+/**
+ * 云存储（v3.3）：把例句、短文、拆句这些「生成一次、看很多次」的内容上传到自己的存储服务。
+ *
+ * 设计原则（按需求）：
+ * 1. 本地文件永远是第一落点 —— 断网、服务器挂了，App 照常用，不卡不丢。
+ * 2. 写完本地立刻标记「脏」，异步悄悄上传；上传失败不清脏标记，下次启动继续重试。
+ * 3. 只用一条后台线程 + 合并提交：一个词一条句子也会连着改好几次，攒 800ms 只传一次。
+ * 4. 启动时拉一次远端做并集合并（多设备共用同一份），本地已有的条目绝不覆盖、绝不删除。
+ *
+ * 服务端接口：
+ *   POST   /api/files/<路径>   上传，body 是文件字节
+ *   GET    /api/files/<路径>   下载
+ *   GET    /api/files?prefix=  列文件
+ *   DELETE /api/files/<路径>   删除
+ *   GET    /api/usage          容量统计
+ */
+object CloudStore {
+
+    const val F_SENTENCES = "sentences.json"
+    const val F_ESSAYS = "essays.json"
+    const val F_BREAKDOWN = "breakdown.json"
+
+    val FILES = listOf(F_SENTENCES, F_ESSAYS, F_BREAKDOWN)
+
+    /** 远端目录，用户要求按「错词捕手/词库/xxx.json」分目录 */
+    const val DEFAULT_PREFIX = "错词捕手/词库"
+
+    private val pool = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "cloud-sync").apply { isDaemon = true }
+    }
+    private val main = Handler(Looper.getMainLooper())
+
+    private var appCtx: Context? = null
+    private val mergers = HashMap<String, (ByteArray) -> Int>()
+    private var scheduled = false
+    private var pulling = false
+
+    fun init(c: Context) {
+        appCtx = c.applicationContext
+    }
+
+    // ==================== 配置 ====================
+
+    fun enabled(c: Context): Boolean = Prefs.cloudEnabled(c)
+
+    fun base(c: Context): String = Prefs.cloudBase(c).trim().trimEnd('/')
+
+    fun prefix(c: Context): String = Prefs.cloudPrefix(c).trim().trim('/')
+
+    fun configured(c: Context): Boolean = enabled(c) && base(c).isNotBlank() && Prefs.cloudKey(c).isNotBlank()
+
+    fun remotePath(c: Context, name: String): String = prefix(c) + "/" + name
+
+    // ==================== 合并钩子 ====================
+
+    /** 各 Store 注册自己的「把远端字节并进内存」实现，返回新增条数 */
+    fun register(name: String, merger: (ByteArray) -> Int) {
+        mergers[name] = merger
+    }
+
+    // ==================== 脏标记 / 状态 ====================
+
+    fun isDirty(c: Context, name: String): Boolean = Prefs.cloudDirty(c, name)
+
+    fun pendingCount(c: Context): Int = FILES.count { isDirty(c, it) }
+
+    fun lastSync(c: Context): Long = Prefs.cloudLastSync(c)
+
+    fun lastError(c: Context): String = Prefs.cloudLastError(c)
+
+    /** 本地内容变了：标脏 + 攒一下再传（同一个词连续改几次只传最后一份） */
+    fun onLocalChange(c: Context, name: String, immediate: Boolean = false) {
+        val ctx = appCtx ?: c.applicationContext
+        appCtx = ctx
+        if (!enabled(ctx)) return
+        Prefs.setCloudDirty(ctx, name, true)
+        if (pulling) return          // 正在拉取时由拉取流程统一收尾，避免自己跟自己打架
+        scheduleUpload(if (immediate) 50L else 800L)
+    }
+
+    private fun scheduleUpload(delayMs: Long) {
+        synchronized(lock2) {
+            if (scheduled) return
+            scheduled = true
+        }
+        pool.execute {
+            try {
+                Thread.sleep(delayMs)
+            } catch (e: InterruptedException) {
+            }
+            synchronized(lock2) { scheduled = false }
+            val ctx = appCtx ?: return@execute
+            if (!configured(ctx)) return@execute
+            flush(ctx)
+        }
+    }
+
+    private val lock2 = Any()
+
+    /** 把所有脏文件传上去，失败的保留脏标记 */
+    private fun flush(ctx: Context) {
+        for (name in FILES) {
+            if (!Prefs.cloudDirty(ctx, name)) continue
+            val f = localFile(ctx, name)
+            if (f == null || !f.exists()) {
+                // 本地没这个文件说明这条数据本来就不存在，不用传，直接清标记
+                Prefs.setCloudDirty(ctx, name, false)
+                continue
+            }
+            try {
+                upload(ctx, name, f.readBytes())
+                Prefs.setCloudDirty(ctx, name, false)
+                Prefs.setCloudLastSync(ctx, System.currentTimeMillis())
+                Prefs.setCloudLastError(ctx, "")
+                LogStore.add("CLOUD", "已上传 " + name + " （" + f.length() + " 字节）")
+            } catch (e: Exception) {
+                val msg = name + "：" + (e.message ?: "上传失败")
+                Prefs.setCloudLastError(ctx, msg)
+                LogStore.add("CLOUD", "上传失败 " + msg)
+                // 不 break：一个文件失败不影响其它文件重试
+            }
+        }
+    }
+
+    /**
+     * 手动/启动时的完整同步：先拉远端并集合并，再把本地脏文件推上去。
+     * 全程在后台线程，结果回调到主线程。
+     */
+    fun syncNow(c: Context, doPull: Boolean, onDone: ((String) -> Unit)? = null) {
+        val ctx = c.applicationContext
+        appCtx = ctx
+        if (!configured(ctx)) {
+            onDone?.invoke("还没配置云存储：先在设置里填服务器地址和 API Key")
+            return
+        }
+        pool.execute {
+            val report = StringBuilder()
+            if (doPull) {
+                try {
+                    report.append(pullAll(ctx))
+                } catch (e: Exception) {
+                    report.append("拉取失败：").append(e.message ?: "未知错误").append('\n')
+                }
+            }
+            flush(ctx)
+            val pending = pendingCount(ctx)
+            report.append(if (pending == 0) "上传完成，云端已是最新" else "还有 " + pending + " 个文件没传上去，下次启动自动重试")
+            main.post { onDone?.invoke(report.toString().trim()) }
+        }
+    }
+
+    /** 启动时：有脏文件就重试上传；距上次拉取超过 10 分钟就顺带拉一次 */
+    fun onAppStart(c: Context) {
+        val ctx = c.applicationContext
+        appCtx = ctx
+        if (!configured(ctx)) return
+        val pending = pendingCount(ctx)
+        val stale = System.currentTimeMillis() - Prefs.cloudLastPull(ctx) > 10 * 60 * 1000L
+        if (pending == 0 && !stale) return
+        pool.execute {
+            if (pending > 0) {
+                LogStore.add("CLOUD", "启动补传 " + pending + " 个文件")
+                flush(ctx)
+            }
+            if (stale) {
+                try {
+                    pullAll(ctx)
+                } catch (e: Exception) {
+                    Prefs.setCloudLastError(ctx, "启动拉取失败：" + (e.message ?: ""))
+                }
+                // 合并进来的新条目会标脏，这里补一次上传，把并集写回云端
+                flush(ctx)
+            }
+        }
+    }
+
+    // ==================== 拉取合并 ====================
+
+    private fun pullAll(ctx: Context): String {
+        pulling = true
+        val sb = StringBuilder()
+        var totalAdded = 0
+        try {
+            for (name in FILES) {
+                val bytes = try {
+                    download(ctx, name)
+                } catch (e: Exception) {
+                    sb.append(name).append("：下载失败 ").append(e.message ?: "").append('\n')
+                    continue
+                }
+                if (bytes == null) {
+                    sb.append(name).append("：云端还没有\n")
+                    continue
+                }
+                val merger = mergers[name]
+                if (merger == null) {
+                    sb.append(name).append("：没注册合并器\n")
+                    continue
+                }
+                val added = try {
+                    merger(bytes)
+                } catch (e: Exception) {
+                    sb.append(name).append("：内容解析失败 ").append(e.message ?: "").append('\n')
+                    continue
+                }
+                totalAdded += added
+                sb.append(name).append("：新增 ").append(added).append(" 条\n")
+            }
+            Prefs.setCloudLastPull(ctx, System.currentTimeMillis())
+            Prefs.setCloudLastError(ctx, "")
+            if (totalAdded == 0) sb.append("和云端一致，没有新内容")
+            return sb.toString().trim()
+        } finally {
+            pulling = false
+        }
+    }
+
+    // ==================== HTTP ====================
+
+    private fun localFile(ctx: Context, name: String): File? = File(ctx.filesDir, name)
+
+    private fun open(url: String, method: String): HttpURLConnection {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.requestMethod = method
+        conn.connectTimeout = 8000
+        conn.readTimeout = 25000
+        val ctx = appCtx
+        conn.setRequestProperty("X-API-Key", if (ctx == null) "" else Prefs.cloudKey(ctx))
+        conn.setRequestProperty("User-Agent", "Cuoci/3.3 (Android)")
+        return conn
+    }
+
+    /** 路径里有中文，逐段做 UTF-8 百分号编码（空格用 %20，不用 +） */
+    private fun encodePath(path: String): String =
+        path.split("/").filter { it.isNotEmpty() }
+            .joinToString("/") { seg ->
+                URLEncoder.encode(seg, "UTF-8").replace("+", "%20")
+            }
+
+    private fun urlOf(ctx: Context, name: String): String = base(ctx) + "/api/files/" + encodePath(remotePath(ctx, name))
+
+    fun upload(ctx: Context, name: String, bytes: ByteArray) {
+        val conn = open(urlOf(ctx, name), "POST")
+        try {
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            conn.setFixedLengthStreamingMode(bytes.size)
+            conn.outputStream.use { it.write(bytes) }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val body = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                throw IOException("HTTP " + code + " " + body.take(120))
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** 云端没有这个文件返回 null（不是错误） */
+    fun download(ctx: Context, name: String): ByteArray? {
+        val conn = open(urlOf(ctx, name), "GET")
+        try {
+            val code = conn.responseCode
+            if (code == 404) return null
+            if (code !in 200..299) {
+                val body = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                throw IOException("HTTP " + code + " " + body.take(120))
+            }
+            return conn.inputStream.use { it.readBytes() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun deleteRemote(ctx: Context, name: String) {
+        val conn = open(urlOf(ctx, name), "DELETE")
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299 && code != 404) throw IOException("HTTP " + code)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    class RemoteFile(val path: String, val size: Long, val modified: String)
+
+    fun listFiles(ctx: Context, subPrefix: String = ""): List<RemoteFile> {
+        val p = prefix(ctx) + (if (subPrefix.isBlank()) "" else "/" + subPrefix)
+        val url = base(ctx) + "/api/files?prefix=" + URLEncoder.encode(p, "UTF-8").replace("+", "%20")
+        val conn = open(url, "GET")
+        try {
+            val code = conn.responseCode
+            val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.use { it.readText() } ?: ""
+            if (code !in 200..299) throw IOException("HTTP " + code + " " + text.take(120))
+            val root = JSONObject(text)
+            val arr = root.optJSONArray("files") ?: return emptyList()
+            val out = ArrayList<RemoteFile>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                out.add(
+                    RemoteFile(
+                        o.optString("path", ""),
+                        o.optLong("size", 0L),
+                        o.optString("modified", "")
+                    )
+                )
+            }
+            return out
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun usage(ctx: Context): JSONObject {
+        val conn = open(base(ctx) + "/api/usage", "GET")
+        try {
+            val code = conn.responseCode
+            val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.use { it.readText() } ?: ""
+            if (code !in 200..299) throw IOException("HTTP " + code + " " + text.take(120))
+            return JSONObject(text)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** 设置页「测试连接」：能拿到容量统计就算通 */
+    fun testConnection(ctx: Context): String {
+        if (base(ctx).isBlank()) throw RuntimeException("先填服务器地址")
+        if (Prefs.cloudKey(ctx).isBlank()) throw RuntimeException("先填 API Key")
+        val u = usage(ctx)
+        val used = u.optLong("used", u.optLong("used_bytes", -1))
+        val total = u.optLong("total", u.optLong("total_bytes", -1))
+        return if (used >= 0 && total > 0) {
+            "连接正常 · 已用 " + human(used) + " / " + human(total)
+        } else {
+            "连接正常 · " + u.toString().take(80)
+        }
+    }
+
+    fun human(b: Long): String = when {
+        b >= 1L shl 30 -> String.format("%.2f GB", b / 1073741824.0)
+        b >= 1L shl 20 -> String.format("%.1f MB", b / 1048576.0)
+        b >= 1L shl 10 -> String.format("%.0f KB", b / 1024.0)
+        else -> b.toString() + " B"
+    }
+}

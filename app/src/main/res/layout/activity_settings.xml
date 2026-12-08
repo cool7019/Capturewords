@@ -207,6 +207,114 @@
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:text="云存储"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="例句、短文、拆句这些「生成一次、反复看」的内容传到你自己的文件服务。本地照旧留一份，断网也能用；上传失败不丢数据，下次启动自动重试。"
+            android:textColor="#777777"
+            android:textSize="12sp" />
+
+        <CheckBox
+            android:id="@+id/cbCloud"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="开启云同步"
+            android:textSize="13sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="服务器地址（到端口这一级，例：http://100.108.56.119:8080）"
+            android:textColor="#777777"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/etCloudBase"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="http://100.108.56.119:8080"
+            android:inputType="textUri"
+            android:textSize="14sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="API Key（请求头 X-API-Key）"
+            android:textColor="#777777"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/etCloudKey"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="sk_..."
+            android:inputType="text"
+            android:textSize="14sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="远端目录（文件会落在 目录/例句.json 等路径下）"
+            android:textColor="#777777"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/etCloudPrefix"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="错词捕手/词库"
+            android:inputType="text"
+            android:textSize="14sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnCloudSave"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="保存并测试" />
+
+            <Button
+                android:id="@+id/btnCloudDetail"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:text="同步详情" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvCloudState"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:textColor="#777777"
+            android:textSize="12sp" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="24dp"
+            android:layout_marginBottom="16dp"
+            android:background="#DDDDDD" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
             android:text="宠物"
             android:textSize="16sp"
             android:textStyle="bold" />

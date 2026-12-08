@@ -20,8 +20,29 @@ object Breakdown {
 
     fun init(c: Context) {
         ctx = c.applicationContext
+        CloudStore.init(c)
         if (loaded) return
         loaded = true
+        // 先把远端合并器注册好，再读本地文件：
+        // 本地文件不存在时也要能注册，否则云端有内容也拉不回来（v3.3 初版这里踩过）。
+        CloudStore.register(CloudStore.F_BREAKDOWN) { bytes ->
+            var added = 0
+            try {
+                val o = JSONObject(String(bytes, Charsets.UTF_8))
+                val it = o.keys()
+                while (it.hasNext()) {
+                    val k = it.next()
+                    val v = o.optString(k, "")
+                    if (v.isNotEmpty() && !data.containsKey(k)) {
+                        data[k] = v
+                        added++
+                    }
+                }
+                if (added > 0) persist()
+            } catch (e: Exception) {
+            }
+            added
+        }
         try {
             val f = file() ?: return
             if (!f.exists()) return
@@ -98,6 +119,7 @@ object Breakdown {
             val o = JSONObject()
             for ((k, v) in data) o.put(k, v)
             f.writeText(o.toString())
+            ctx?.let { CloudStore.onLocalChange(it, CloudStore.F_BREAKDOWN) }
         } catch (e: Exception) {
         }
     }

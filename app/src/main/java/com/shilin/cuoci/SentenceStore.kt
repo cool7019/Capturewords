@@ -8,7 +8,7 @@ import java.io.File
 /**
  * 高频错词例句库：按「难度档 + 单词」各存一条（普通 / 四级 / 六级互相独立），
  * 生成过的永远复用，避免每次点生成都重新花钱。
- * 存在应用私有目录的 sentences.json。
+ * v3.3 起：本地 sentences.json 仍是第一落点（离线可用），同时异步同步到自建云存储。
  */
 object SentenceStore {
 
@@ -28,9 +28,18 @@ object SentenceStore {
     @Synchronized
     fun init(c: Context) {
         ctx = c.applicationContext
+        CloudStore.init(c)
         if (!loaded) {
             load()
             loaded = true
+        }
+        // 让云端下载回来的内容并进内存（只补新条目，不覆盖本地）
+        CloudStore.register(CloudStore.F_SENTENCES) { bytes ->
+            try {
+                mergeData(JSONArray(String(bytes, Charsets.UTF_8)))
+            } catch (e: Exception) {
+                0
+            }
         }
     }
 
@@ -171,6 +180,8 @@ object SentenceStore {
                 )
             }
             f.writeText(arr.toString(), Charsets.UTF_8)
+            // 本地已落地，再异步往云端推一份；失败只留脏标记，下次启动重试
+            ctx?.let { CloudStore.onLocalChange(it, CloudStore.F_SENTENCES) }
         } catch (e: Exception) {
             LogStore.add("STORE", "例句库保存失败：" + e.message)
         }

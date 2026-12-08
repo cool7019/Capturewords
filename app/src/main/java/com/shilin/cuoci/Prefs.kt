@@ -164,4 +164,59 @@ object Prefs {
     fun setExt(ctx: Context, n: Int, day: String, src: String) {
         sp(ctx).edit().putInt("ext_learned", n).putString("ext_day", day).putString("ext_src", src).apply()
     }
+
+    // ---------- 云存储（自建文件服务）----------
+    // 默认开启：用户要的就是「内容进服务器」，本地只作离线兜底
+    fun cloudEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("cloud_on", true)
+
+    fun setCloudEnabled(ctx: Context, on: Boolean) {
+        sp(ctx).edit().putBoolean("cloud_on", on).apply()
+    }
+
+    fun cloudBase(ctx: Context): String =
+        sp(ctx).getString("cloud_base", "http://100.108.56.119:8080") ?: "http://100.108.56.119:8080"
+
+    fun setCloudBase(ctx: Context, v: String) {
+        sp(ctx).edit().putString("cloud_base", v.trim()).apply()
+    }
+
+    fun cloudKey(ctx: Context): String =
+        sp(ctx).getString("cloud_key", "sk_E0cuTmoFYtJXKM5FPYh9jc5P4UQijc4d")
+            ?: "sk_E0cuTmoFYtJXKM5FPYh9jc5P4UQijc4d"
+
+    fun setCloudKey(ctx: Context, v: String) {
+        sp(ctx).edit().putString("cloud_key", v.trim()).apply()
+    }
+
+    fun cloudPrefix(ctx: Context): String =
+        sp(ctx).getString("cloud_prefix", CloudStore.DEFAULT_PREFIX) ?: CloudStore.DEFAULT_PREFIX
+
+    fun setCloudPrefix(ctx: Context, v: String) {
+        sp(ctx).edit().putString("cloud_prefix", v.trim()).apply()
+    }
+
+    fun cloudDirty(ctx: Context, name: String): Boolean =
+        sp(ctx).getBoolean("cloud_dirty_" + name, false)
+
+    fun setCloudDirty(ctx: Context, name: String, dirty: Boolean) {
+        sp(ctx).edit().putBoolean("cloud_dirty_" + name, dirty).apply()
+    }
+
+    fun cloudLastSync(ctx: Context): Long = sp(ctx).getLong("cloud_last_sync", 0L)
+
+    fun setCloudLastSync(ctx: Context, t: Long) {
+        sp(ctx).edit().putLong("cloud_last_sync", t).apply()
+    }
+
+    fun cloudLastPull(ctx: Context): Long = sp(ctx).getLong("cloud_last_pull", 0L)
+
+    fun setCloudLastPull(ctx: Context, t: Long) {
+        sp(ctx).edit().putLong("cloud_last_pull", t).apply()
+    }
+
+    fun cloudLastError(ctx: Context): String = sp(ctx).getString("cloud_last_err", "") ?: ""
+
+    fun setCloudLastError(ctx: Context, v: String) {
+        sp(ctx).edit().putString("cloud_last_err", v).apply()
+    }
 }

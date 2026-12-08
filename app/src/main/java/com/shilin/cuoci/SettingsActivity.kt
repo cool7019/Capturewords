@@ -138,6 +138,8 @@ class SettingsActivity : AppCompatActivity() {
             renderState()
         }
 
+        bindCloud()
+
         loadProvider(Prefs.provider(this))
 
         rgProvider.setOnCheckedChangeListener { _, checkedId ->
@@ -287,6 +289,111 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
         renderState()
+    }
+
+    // ==================== 云存储 ====================
+
+    private fun bindCloud() {
+        val cb = findViewById<CheckBox>(R.id.cbCloud)
+        val etBase = findViewById<EditText>(R.id.etCloudBase)
+        val etKey = findViewById<EditText>(R.id.etCloudKey)
+        val etPrefix = findViewById<EditText>(R.id.etCloudPrefix)
+
+        cb.isChecked = Prefs.cloudEnabled(this)
+        etBase.setText(Prefs.cloudBase(this))
+        etKey.setText(Prefs.cloudKey(this))
+        etPrefix.setText(Prefs.cloudPrefix(this))
+
+        cb.setOnCheckedChangeListener { _, on ->
+            Prefs.setCloudEnabled(this, on)
+            if (on) saveCloud(showToast = false)
+            renderCloud()
+        }
+
+        findViewById<Button>(R.id.btnCloudSave).setOnClickListener {
+            saveCloud(showToast = true)
+            val btn = findViewById<Button>(R.id.btnCloudSave)
+            btn.isEnabled = false
+            btn.text = "测试中…"
+            Thread {
+                var ok: String? = null
+                var err: String? = null
+                try {
+                    ok = CloudStore.testConnection(this)
+                } catch (e: Exception) {
+                    err = e.message ?: "未知错误"
+                }
+                runOnUiThread {
+                    btn.isEnabled = true
+                    btn.text = "保存并测试"
+                    if (err == null) {
+                        Toast.makeText(this, "✅ " + ok, Toast.LENGTH_LONG).show()
+                        // 通了就把开关顺手打开，省得用户再点一次
+                        if (!Prefs.cloudEnabled(this)) {
+                            Prefs.setCloudEnabled(this, true)
+                            cb.isChecked = true
+                        }
+                    } else {
+                        AlertDialog.Builder(this)
+                            .setTitle("连不上存储服务")
+                            .setMessage(
+                                err + "\n\n排查顺序：\n" +
+                                    "1. 服务器地址是不是填到端口那一级（http://IP:8080），末尾不要带 /api\n" +
+                                    "2. 手机和服务器是否在同一网络（这个地址是 100.x 网段，属于 Tailscale 虚拟局域网，手机要装 Tailscale 并登录同一账号）\n" +
+                                    "3. API Key 是否一致"
+                            )
+                            .setPositiveButton("好", null)
+                            .show()
+                    }
+                    renderCloud()
+                }
+            }.start()
+        }
+
+        findViewById<Button>(R.id.btnCloudDetail).setOnClickListener {
+            saveCloud(showToast = false)
+            startActivity(Intent(this, CloudSyncActivity::class.java))
+        }
+
+        renderCloud()
+    }
+
+    private fun saveCloud(showToast: Boolean) {
+        Prefs.setCloudBase(this, findViewById<EditText>(R.id.etCloudBase).text.toString())
+        Prefs.setCloudKey(this, findViewById<EditText>(R.id.etCloudKey).text.toString())
+        Prefs.setCloudPrefix(this, findViewById<EditText>(R.id.etCloudPrefix).text.toString())
+        CloudStore.init(this)
+        if (showToast) Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show()
+        renderCloud()
+    }
+
+    private fun renderCloud() {
+        val tv = findViewById<TextView>(R.id.tvCloudState)
+        if (!Prefs.cloudEnabled(this)) {
+            tv.text = "未开启（内容只存本地）"
+            tv.setTextColor(0xFF777777.toInt())
+            return
+        }
+        val pending = CloudStore.pendingCount(this)
+        val last = CloudStore.lastSync(this)
+        val err = CloudStore.lastError(this)
+        val sb = StringBuilder()
+        sb.append(if (pending == 0) "✅ 云端已是最新" else "⏳ 待上传 " + pending + " 个文件")
+        if (last > 0) sb.append(" · 上次成功 ").append(timeAgo(last))
+        if (err.isNotEmpty()) sb.append("\n⚠ ").append(err)
+        sb.append("\n目录：").append(Prefs.cloudPrefix(this))
+        tv.text = sb.toString()
+        tv.setTextColor(if (err.isEmpty()) 0xFF1B7F28.toInt() else 0xFFB3261E.toInt())
+    }
+
+    private fun timeAgo(t: Long): String {
+        val d = System.currentTimeMillis() - t
+        return when {
+            d < 60_000 -> "刚刚"
+            d < 3600_000 -> (d / 60_000).toString() + " 分钟前"
+            d < 86400_000 -> (d / 3600_000).toString() + " 小时前"
+            else -> (d / 86400_000).toString() + " 天前"
+        }
     }
 
     private fun renderState() {

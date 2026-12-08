@@ -8,6 +8,7 @@ import java.io.File
 /**
  * 按「天 + 难度档」缓存生成好的短文，避免每次点生成都重新调用 API。
  * 同一天可以同时存在普通 / 四级 / 六级三份短文，互不覆盖。
+ * v3.3 起：本地 essays.json 为第一落点，异步同步到自建云存储。
  */
 object EssayStore {
 
@@ -24,9 +25,17 @@ object EssayStore {
     @Synchronized
     fun init(c: Context) {
         ctx = c.applicationContext
+        CloudStore.init(c)
         if (!loaded) {
             load()
             loaded = true
+        }
+        CloudStore.register(CloudStore.F_ESSAYS) { bytes ->
+            try {
+                mergeData(JSONObject(String(bytes, Charsets.UTF_8)))
+            } catch (e: Exception) {
+                0
+            }
         }
     }
 
@@ -182,6 +191,7 @@ object EssayStore {
                 root.put(k, o)
             }
             f.writeText(root.toString(), Charsets.UTF_8)
+            ctx?.let { CloudStore.onLocalChange(it, CloudStore.F_ESSAYS) }
         } catch (e: Exception) {
             LogStore.add("STORE", "短文缓存保存失败：" + e.message)
         }

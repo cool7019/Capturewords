@@ -29,6 +29,10 @@ class MainActivity : AppCompatActivity() {
         ReviewStore.init(this)
         PetStore.init(this)
         WordBank.init(this)
+        Breakdown.init(this)
+        CloudStore.init(this)
+        // 上次没传成功的文件在这里补传；顺带拉一次云端（10 分钟内拉过就跳过）
+        CloudStore.onAppStart(this)
         KeeperService.start(this)
 
         val toolbar = findViewById<Toolbar>(R.id.toolbar)
@@ -155,7 +159,10 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("关于错词捕手")
             .setMessage(
-                "v3.2\n\n" + "模型连通性检测（v3.2）：设置里新增「检测所有模型能否使用」，会把这个 Key 下能对话的模型逐个发一句话试，" +
+                "v3.3\n\n" + "自建云存储（v3.3）：例句、短文/范文、拆句这三类「生成一次、反复看」的内容，本地写完后自动传到自己的文件服务" +
+                "（错词捕手/词库/ 下按文件分开）。本地文件仍保留，断网、服务器挂了照常用；传不上去只标脏，不清数据，下次启动自动补传。" +
+                "启动时顺带拉一次云端做并集，多设备共用同一份，本地已有条目绝不覆盖。设置页可配地址/Key/目录并测试连接，同步详情页能看到每个文件状态和服务器剩余空间。\n" +
+                "模型连通性检测（v3.2）：设置里新增「检测所有模型能否使用」，会把这个 Key 下能对话的模型逐个发一句话试，" +
                 "列出 ✓ 延迟 / ✕ 失败原因（401 没权限、402 没额度、429 限流、超时各算各的）。" +
                 "能用的排在前面、按速度升序；点任意一行直接设为当前模型，也可以点「用最快的」一键换。" +
                 "检测用 3 并发，避免本身把免费额度打满反而测出假 429。\n" +
