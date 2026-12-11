@@ -252,4 +252,25 @@ object Prefs {
     fun setCloudLastError(ctx: Context, v: String) {
         sp(ctx).edit().putString("cloud_last_err", v).apply()
     }
+
+    // ---------- 语境辨义（v3.6）----------
+    // 当天生成的题目缓存：同一批词当天不重复烧 token
+    fun senseCache(ctx: Context, day: String): String =
+        sp(ctx).getString("sense_" + day, "") ?: ""
+
+    fun setSenseCache(ctx: Context, day: String, json: String) {
+        sp(ctx).edit().putString("sense_" + day, json).apply()
+    }
+
+    /** 累计题量 X 与答对数 Y（返回 Pair(题量, 答对)） */
+    fun senseTotal(ctx: Context): Int = sp(ctx).getInt("sense_total", 0)
+
+    fun senseCorrect(ctx: Context): Int = sp(ctx).getInt("sense_correct", 0)
+
+    fun addSenseStat(ctx: Context, total: Int, correct: Int) {
+        sp(ctx).edit()
+            .putInt("sense_total", senseTotal(ctx) + total)
+            .putInt("sense_correct", senseCorrect(ctx) + correct)
+            .apply()
+    }
 }

@@ -53,6 +53,13 @@
             android:theme="@style/Theme.CaptureWords.Sub" />
 
         <activity
+            android:name=".SenseDrillActivity"
+            android:exported="false"
+            android:label="语境辨义"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.CaptureWords.Sub" />
+
+        <activity
             android:name=".PetActivity"
             android:exported="false"
             android:label="我的宠物"

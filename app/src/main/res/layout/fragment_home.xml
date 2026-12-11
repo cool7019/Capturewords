@@ -333,4 +333,12 @@
         android:layout_marginTop="8dp"
         android:text="生成四六级阅读套题（可导 Word）" />
 
+    <Button
+        android:id="@+id/btnSense"
+        style="@style/Widget.OutlineButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="练语境辨义（这词在这句话里是哪个意思）" />
+
 </LinearLayout>

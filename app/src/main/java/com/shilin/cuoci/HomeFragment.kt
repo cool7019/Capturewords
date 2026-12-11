@@ -102,6 +102,15 @@ class HomeFragment : Fragment() {
             startActivity(Intent(requireContext(), ExamActivity::class.java))
         }
 
+        // v3.6 语境辨义：拿今天的错词造一段英文，考「这里到底是哪个意思」
+        view.findViewById<Button>(R.id.btnSense).setOnClickListener {
+            if (WordStore.allStats().isEmpty()) {
+                Toast.makeText(requireContext(), "错词本还是空的，先导入或抓几个词", Toast.LENGTH_SHORT).show()
+            } else {
+                startActivity(Intent(requireContext(), SenseDrillActivity::class.java))
+            }
+        }
+
         btnSelect?.setOnClickListener { setSelectMode(true) }
         view.findViewById<TextView>(R.id.btnAdd).setOnClickListener { showAddDialog() }
         view.findViewById<TextView>(R.id.btnCancelSelect).setOnClickListener { setSelectMode(false) }

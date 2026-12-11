@@ -14,6 +14,9 @@
             android:id="@+id/menu_sentences"
             android:title="高频词例句" />
         <item
+            android:id="@+id/menu_sense"
+            android:title="语境辨义（一词多义）" />
+        <item
             android:id="@+id/menu_sentence_history"
             android:title="生成记录" />
         <item

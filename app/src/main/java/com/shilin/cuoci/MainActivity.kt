@@ -55,6 +55,7 @@ class MainActivity : AppCompatActivity() {
                 R.id.menu_stats -> startActivity(Intent(this, StatisticsActivity::class.java))
                 R.id.menu_import_words -> startActivity(Intent(this, ImportWordsActivity::class.java))
                 R.id.menu_sentences -> startActivity(Intent(this, SentenceActivity::class.java))
+                R.id.menu_sense -> startActivity(Intent(this, SenseDrillActivity::class.java))
                 R.id.menu_sentence_history -> startActivity(Intent(this, SentenceHistoryActivity::class.java))
                 R.id.menu_settings -> startActivity(Intent(this, SettingsActivity::class.java))
                 R.id.menu_debug -> startActivity(Intent(this, DebugActivity::class.java))
@@ -160,6 +161,11 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("关于错词捕手")
             .setMessage(
+                "v3.6\n\n" + "语境辨义（v3.6）：一个词好几个意思，词表只背到第一个，真读文章时考的却是「这句里它到底是哪个意思」。" +
+                "现在拿你的错词，让 AI 各写一段 2~3 句的英文语境（目标词只出现一次、用它的一个非最基础义项），" +
+                "再给出这个词的 4 个义项让你选：选完立刻标出对错、正确义项、同一词的其他义项、整段中文译文，" +
+                "以及一句「凭什么这么判断」（是哪个搭配或上下文定的）。一次最多 8 题，词源先取今天的错词、不够再拿最近 7 天补；" +
+                "当天同一批题不重复烧 token，答完给正确率，错题能一键记回今天的错词本。\n" +
                 "v3.5\n\n" + "收藏也能自动记（v3.5）：在「不背单词」单词详情页点收藏（星标），这个词会以「收藏」为来源记进错词本，" +
                 "跟你答错的词一样参与短文生成、复习和统计。判定看的是收藏按钮本身的状态（点亮 / 已收藏），" +
                 "不是看你点了哪个按钮，所以翻到以前收藏过的旧词不会重复记，取消收藏再点回去才会再记一次。" +
