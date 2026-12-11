@@ -104,16 +104,28 @@ class CuociAccessibilityService : AccessibilityService() {
         LogStore.add("EVT", sb.toString())
 
         if (type == AccessibilityEvent.TYPE_VIEW_CLICKED) {
-            handleClick(txt)
+            // 收藏按钮常常只有图标、没有文字，contentDescription 里才有「收藏」
+            var desc = ""
+            var src: AccessibilityNodeInfo? = null
+            try {
+                src = event.source
+                if (src != null) desc = src.contentDescription?.toString() ?: ""
+            } catch (e: Exception) {
+                // 拿不到就算了，不影响其它判定
+            } finally {
+                if (src != null) src.recycle()
+            }
+            handleClick(txt, desc)
         }
 
         scheduleCheck(350)
     }
 
-    /** 点击事件：处理「看答案」和自评按钮。 */
-    private fun handleClick(clicked: String) {
-        if (clicked.isEmpty()) return
-        val t = clicked.replace("\n", " ")
+    /** 点击事件：处理「看答案」、收藏和自评按钮。 */
+    private fun handleClick(clicked: String, desc: String = "") {
+        val all = if (desc.isEmpty()) clicked else clicked + " " + desc
+        if (all.trim().isEmpty()) return
+        val t = all.replace("\n", " ")
 
         // 选择题点「看答案」：当场记下这个单词
         if (t.contains("看答案")) {
@@ -121,6 +133,13 @@ class CuociAccessibilityService : AccessibilityService() {
             if (w.isNotEmpty()) {
                 WordStore.add(w, "选择题·看答案")
             }
+            return
+        }
+
+        // 「收藏」：按钮文案可能是「收藏」也可能是「取消收藏」，光看文案分不清方向，
+        // 所以这里只安排一次快速复查，真正的判定交给点完之后按钮的状态（watchFavorite）。
+        if (FavRule.isFavRelated(t)) {
+            scheduleCheck(250)
             return
         }
 
@@ -136,6 +155,78 @@ class CuociAccessibilityService : AccessibilityService() {
         }
     }
 
+    // ======== 收藏（v3.5）：把「不背单词」里点的收藏也记进错词本 ========
+    // 不硬编码控件 id（不同版本可能不一样）：id 里带 collect/star/fav 的，
+    // 或者文字、无障碍描述里写「收藏 / 星标」的，都算收藏控件；
+    // 再靠 selected / checked / 「已收藏」这类状态字判断它是不是已经点亮了。
+    // 判定规则本身在 FavRule / FavTracker 里（纯逻辑，有单元测试）。
+
+    private val fav = FavTracker()
+    private var favDiagWord = ""
+
+    /** 收藏控件当前长什么样：ctl = 收藏类 id 的控件，txt = 可点击且带收藏文字的控件。 */
+    private fun favSnapshot(root: AccessibilityNodeInfo): Array<String> {
+        val ctl = StringBuilder()
+        val txt = StringBuilder()
+        favScan(root, 0, ctl, txt, intArrayOf(0))
+        return arrayOf(ctl.toString(), txt.toString())
+    }
+
+    private fun favScan(n: AccessibilityNodeInfo, depth: Int, ctl: StringBuilder, txt: StringBuilder, counter: IntArray) {
+        if (depth > 22 || counter[0] > 220 || ctl.length > 240 || txt.length > 240) return
+        counter[0]++
+        val id = (n.viewIdResourceName ?: "").substringAfterLast('/')
+        val t = (n.text?.toString() ?: "").trim()
+        val d = (n.contentDescription?.toString() ?: "").trim()
+        val hasFavId = FavRule.matches(id, "", "")
+        val hasFavText = FavRule.matches("", t, d)
+        if (hasFavId) {
+            appendFav(ctl, id, n, t, d)
+        } else if (hasFavText && n.isClickable) {
+            // 没 id 的按钮才看文字，而且得真能点，避免把提示语当成按钮
+            appendFav(txt, id, n, t, d)
+        }
+        for (i in 0 until n.childCount) {
+            val c = n.getChild(i) ?: continue
+            try {
+                favScan(c, depth + 1, ctl, txt, counter)
+            } catch (e: Exception) {
+                // 单个节点读不到就跳过
+            } finally {
+                c.recycle()
+            }
+        }
+    }
+
+    private fun appendFav(sb: StringBuilder, id: String, n: AccessibilityNodeInfo, t: String, d: String) {
+        if (sb.isNotEmpty()) sb.append(" ; ")
+        sb.append(if (id.isEmpty()) "-" else id)
+        if (n.isSelected) sb.append("|sel")
+        if (n.isChecked) sb.append("|chk")
+        if (t.isNotEmpty()) sb.append("|t=").append(cut(t, 12))
+        if (d.isNotEmpty()) sb.append("|d=").append(cut(d, 12))
+    }
+
+    /** 详情页轮询：先记下这个词的初始状态，等它从「未收藏」变成「已收藏」才记词。 */
+    private fun watchFavorite(root: AccessibilityNodeInfo, word: String, phonetic: String, meaning: String) {
+        if (word.isEmpty()) return
+        val snap = favSnapshot(root)
+        val sig = FavRule.effectiveSignature(snap[0], snap[1])
+        if (sig.isEmpty()) {
+            if (favDiagWord != word) {
+                favDiagWord = word
+                LogStore.add("FAV", "详情页没认出收藏控件（词=" + word + "），可在调试日志里「记录界面控件」把树发我")
+            }
+            return
+        }
+        val on = FavRule.looksOn(sig)
+        if (fav.observe(word, on)) {
+            WordStore.add(word, "收藏", phonetic, meaning)
+            LogStore.add("FAV", "收藏动作 → 记入错词本：" + word + "  " + sig)
+        }
+    }
+
+    
     /** 立即读当前界面的单词（不依赖轮询缓存）。 */
     private fun readCurrentWord(): String {
         val root = rootInActiveWindow ?: return ""
@@ -223,6 +314,15 @@ class CuociAccessibilityService : AccessibilityService() {
                     " 选中=" + selCount + " 详情=" + (if (hasNext) "Y" else "N") +
                     " 勾=" + (if (hasTick) "Y" else "N")
             )
+
+            // 收藏（v3.5）：详情页上盯着收藏按钮，从「未收藏」点亮就记这个词
+            if (hasNext) {
+                try {
+                    if (Prefs.favCapture(this)) watchFavorite(root, word, phonetic, meaning)
+                } catch (e: Exception) {
+                    LogStore.add("FAV", "收藏判定异常 " + e.message)
+                }
+            }
 
             // 1) 选项界面（选择题）
             if (hasOptions) {

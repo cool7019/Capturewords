@@ -239,6 +239,14 @@ object Prefs {
         sp(ctx).edit().remove("imp_day").remove("imp_words").remove("imp_time").apply()
     }
 
+    // ---------- 收藏抓取（v3.5）----------
+    // 在「不背单词」里点收藏，是否把这个词也记进错词本。默认开
+    fun favCapture(ctx: Context): Boolean = sp(ctx).getBoolean("fav_capture", true)
+
+    fun setFavCapture(ctx: Context, on: Boolean) {
+        sp(ctx).edit().putBoolean("fav_capture", on).apply()
+    }
+
     fun cloudLastError(ctx: Context): String = sp(ctx).getString("cloud_last_err", "") ?: ""
 
     fun setCloudLastError(ctx: Context, v: String) {

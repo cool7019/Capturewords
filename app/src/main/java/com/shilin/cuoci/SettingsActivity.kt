@@ -68,6 +68,17 @@ class SettingsActivity : AppCompatActivity() {
             startActivity(Intent(this, ImportWordsActivity::class.java))
         }
 
+        val swFav = findViewById<android.widget.Switch>(R.id.swFavCapture)
+        swFav.isChecked = Prefs.favCapture(this)
+        swFav.setOnCheckedChangeListener { _, on ->
+            Prefs.setFavCapture(this, on)
+            android.widget.Toast.makeText(
+                this,
+                if (on) "开着：点收藏就会记进错词本" else "已关：点收藏不再记词",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+
         findViewById<Button>(R.id.btnClearDerive).setOnClickListener {
             AlertDialog.Builder(this)
                 .setTitle("清空本地派生词库？")

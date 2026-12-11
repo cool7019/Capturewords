@@ -430,6 +430,23 @@
             android:textColor="#777777"
             android:textSize="12sp" />
 
+        <Switch
+            android:id="@+id/swFavCapture"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:checked="true"
+            android:text="把「收藏」的词也记进错词本"
+            android:textSize="15sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="在「不背单词」单词详情页点收藏（星标），这个词会以「收藏」为来源记进错词本，和你答错的词一样参与短文、复习和统计。只认真正点亮的动作，翻到已经收藏过的旧词不会重复记。"
+            android:textColor="#777777"
+            android:textSize="12sp" />
+
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"
