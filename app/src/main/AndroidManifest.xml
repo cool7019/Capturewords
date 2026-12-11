@@ -46,6 +46,13 @@
             android:theme="@style/Theme.CaptureWords.Sub" />
 
         <activity
+            android:name=".ImportWordsActivity"
+            android:exported="false"
+            android:label="导入单词本"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.CaptureWords.Sub" />
+
+        <activity
             android:name=".PetActivity"
             android:exported="false"
             android:label="我的宠物"

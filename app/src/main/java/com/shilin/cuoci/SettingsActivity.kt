@@ -64,6 +64,10 @@ class SettingsActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnDeriveHelp).setOnClickListener { showDeriveHelp() }
 
+        findViewById<Button>(R.id.btnImportWords).setOnClickListener {
+            startActivity(Intent(this, ImportWordsActivity::class.java))
+        }
+
         findViewById<Button>(R.id.btnClearDerive).setOnClickListener {
             AlertDialog.Builder(this)
                 .setTitle("清空本地派生词库？")

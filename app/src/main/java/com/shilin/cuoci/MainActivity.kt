@@ -53,6 +53,7 @@ class MainActivity : AppCompatActivity() {
             when (item.itemId) {
                 R.id.menu_skin -> showSkinPicker()
                 R.id.menu_stats -> startActivity(Intent(this, StatisticsActivity::class.java))
+                R.id.menu_import_words -> startActivity(Intent(this, ImportWordsActivity::class.java))
                 R.id.menu_sentences -> startActivity(Intent(this, SentenceActivity::class.java))
                 R.id.menu_sentence_history -> startActivity(Intent(this, SentenceHistoryActivity::class.java))
                 R.id.menu_settings -> startActivity(Intent(this, SettingsActivity::class.java))
@@ -159,6 +160,9 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("关于错词捕手")
             .setMessage(
+                "v3.4\n\n" + "导入单词本（v3.4）：两种来源。① 直接在「不背单词」的单词列表页自动一屏一屏往下抄（用无障碍服务读屏幕文字，不碰它的数据库、不需要 root）：进页面点开始，停在那页别动，抓完切回来就是一份带音标释义的预览。" +
+                "② 导入 txt / csv / json，UTF-8 或 GBK 都认，一行一个词、单词|释义、CSV 带表头、JSON 数组都行。" +
+                "两种都先预览（能导入多少、错词本里已有多少跳过、多少行认不出），确认后才写；写进去的词照常参与例句、短文、拆句和统计，写错了能一键撤销。\n" +
                 "v3.3\n\n" + "自建云存储（v3.3）：例句、短文/范文、拆句这三类「生成一次、反复看」的内容，本地写完后自动传到自己的文件服务" +
                 "（错词捕手/词库/ 下按文件分开）。本地文件仍保留，断网、服务器挂了照常用；传不上去只标脏，不清数据，下次启动自动补传。" +
                 "启动时顺带拉一次云端做并集，多设备共用同一份，本地已有条目绝不覆盖。设置页可配地址/Key/目录并测试连接，同步详情页能看到每个文件状态和服务器剩余空间。\n" +

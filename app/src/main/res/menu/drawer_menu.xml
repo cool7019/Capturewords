@@ -8,6 +8,9 @@
             android:id="@+id/menu_stats"
             android:title="错词统计" />
         <item
+            android:id="@+id/menu_import_words"
+            android:title="导入单词本" />
+        <item
             android:id="@+id/menu_sentences"
             android:title="高频词例句" />
         <item

@@ -157,6 +157,8 @@ class CuociAccessibilityService : AccessibilityService() {
     /** 轻量判定：只精确读几个控件，不遍历整棵树。由轮询调用，不依赖事件到达时机。 */
     private fun checkState() {
         if (CuociAccessibilityService.instance !== this) return
+        // 抓词书期间关掉自动判定：页面上到处是 tv_word，会把整本书都误记成错词
+        if (harvesting) return
         pollCount++
 
         var root = rootInActiveWindow
@@ -265,6 +267,205 @@ class CuociAccessibilityService : AccessibilityService() {
         }
     }
 
+    // ======== 抓词书（v3.4）：把「不背单词」单词列表页上的词整屏整屏抄下来 ========
+
+    /** 从界面文字里抓词，不碰任何私有数据库，也不需要 root。 */
+    @Volatile
+    private var harvesting = false
+    private var harvestRunnable: Runnable? = null
+    private var harvestIdleNotTarget = 0L
+
+    /** 开始抓取。前台不是「不背单词」时会原地等，用户切过去就自动开抓。 */
+    fun startHarvest() {
+        if (CuociAccessibilityService.instance !== this) return
+        stopHarvestRunnable()
+        WordHarvest.begin()
+        harvesting = true
+        harvestIdleNotTarget = 0L
+        val step = object : Runnable {
+            override fun run() {
+                if (!harvesting) return
+                val elapsed = System.currentTimeMillis() - WordHarvest.startedAt
+                if (elapsed > 20 * 60 * 1000L) {
+                    finishHarvest("超过 20 分钟，先停下")
+                    return
+                }
+                if (WordHarvest.count() >= 20000) {
+                    finishHarvest("已经抓了 20000 个词，先停下")
+                    return
+                }
+
+                var root = rootInActiveWindow
+                if (root == null || root.packageName?.toString() != TARGET_PKG) {
+                    if (root != null) root.recycle()
+                    if (harvestIdleNotTarget == 0L) harvestIdleNotTarget = System.currentTimeMillis()
+                    // 用户还在切 App：等最多 5 分钟
+                    if (System.currentTimeMillis() - harvestIdleNotTarget > 5 * 60 * 1000L) {
+                        finishHarvest("「不背单词」一直没到前台，先停下")
+                        return
+                    }
+                    WordHarvest.setHint("等「不背单词」到前台（现在不在）…")
+                    mainHandler.postDelayed(this, 800L)
+                    return
+                }
+                harvestIdleNotTarget = 0L
+
+                val before = WordHarvest.count()
+                var scrollNode: AccessibilityNodeInfo? = null
+                try {
+                    scrollNode = harvestTree(root, 0)
+                } catch (e: Exception) {
+                    LogStore.add("HARVEST", "抓取异常：" + e.message)
+                } finally {
+                    root.recycle()
+                }
+
+                val grew = WordHarvest.count() - before
+                if (grew <= 0) WordHarvest.miss++ else WordHarvest.miss = 0
+                WordHarvest.setHint("已抓 " + WordHarvest.count() + " 个词，滚动 " + WordHarvest.scrolls + " 次")
+
+                // 连着 6 屏没有新词，基本就是到底了 / 或这页本来就不是列表
+                if (WordHarvest.miss >= 6) {
+                    if (scrollNode != null) scrollNode.recycle()
+                    finishHarvest(if (WordHarvest.count() == 0) "这页没抓到英文单词（是不是没在单词列表页？）" else "到底了，没有更多新词")
+                    return
+                }
+
+                if (scrollNode == null) {
+                    finishHarvest(if (WordHarvest.count() == 0) "这页翻不动，也不像单词列表" else "这页翻不动了，先收下这些")
+                    return
+                }
+                try {
+                    scrollNode.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                } catch (e: Exception) {
+                    // 滚动失败也算一次空转，靠 miss 计数收尾
+                } finally {
+                    scrollNode.recycle()
+                }
+                WordHarvest.bumpScroll()
+                mainHandler.postDelayed(this, 750L)
+            }
+        }
+        harvestRunnable = step
+        mainHandler.postDelayed(step, 1500L)
+        LogStore.add("HARVEST", "进入抓取循环")
+    }
+
+    fun stopHarvest(reason: String) {
+        finishHarvest(reason)
+    }
+
+    private fun finishHarvest(reason: String) {
+        harvesting = false
+        stopHarvestRunnable()
+        WordHarvest.stop(reason)
+        try {
+            mainHandler.post {
+                android.widget.Toast.makeText(
+                    this,
+                    "抓词结束：" + WordHarvest.count() + " 个词（" + reason + "）",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
+        } catch (e: Exception) {
+            // 后台不能弹 Toast 就算了
+        }
+    }
+
+    private fun stopHarvestRunnable() {
+        val r = harvestRunnable
+        if (r != null) mainHandler.removeCallbacks(r)
+        harvestRunnable = null
+    }
+
+    /**
+     * 遍历当前界面，把「像单词的行」抄进 [WordHarvest]。
+     * 优先拿带 tv_word 的节点；拿不到就靠「纯英文字符串 + 附近中文」兜底。
+     * @return 页面上第一个可滚动的节点（调用方负责 recycle），没有则 null
+     */
+    private fun harvestTree(root: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
+        if (depth > 30) return null
+        // 「不背单词」的单词行多半带 tv_word，命中就整批收，比逐节点猜更准
+        if (depth == 0) {
+            try {
+                val list = root.findAccessibilityNodeInfosByViewId(TARGET_PKG + ":id/tv_word")
+                if (list != null) {
+                    for (n in list) {
+                        try {
+                            val t = (n.text?.toString() ?: "").trim()
+                            val item = WordBookImport.fromLine(t)
+                            if (item != null) {
+                                var meaning = item.meaning
+                                if (meaning.isEmpty()) meaning = nearbyMeaning(n)
+                                WordHarvest.add(item.word, meaning, item.phonetic)
+                            }
+                        } finally {
+                            n.recycle()
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                // 没有这个 id 就走下面的通用遍历
+            }
+        }
+        var scrollable: AccessibilityNodeInfo? = null
+        if (root.isScrollable && scrollable == null) {
+            scrollable = root
+        }
+
+        val text = (root.text?.toString() ?: "").trim()
+        if (text.isNotEmpty()) {
+            val item = WordBookImport.fromLine(text)
+            if (item != null) {
+                var meaning = item.meaning
+                if (meaning.isEmpty()) meaning = nearbyMeaning(root)
+                WordHarvest.add(item.word, meaning, item.phonetic)
+            }
+        }
+
+        for (i in 0 until root.childCount) {
+            val c = root.getChild(i) ?: continue
+            try {
+                val sub = harvestTree(c, depth + 1)
+                if (scrollable == null && sub != null) {
+                    scrollable = sub
+                } else if (sub != null && sub !== scrollable) {
+                    sub.recycle()
+                }
+            } finally {
+                c.recycle()
+            }
+        }
+        return scrollable
+    }
+
+    /** 在兄弟节点里找一条短中文当释义（单词列表页一般是「英文 + 中文」两行）。 */
+    private fun nearbyMeaning(n: AccessibilityNodeInfo): String {
+        return try {
+            val p = n.parent ?: return ""
+            try {
+                for (i in 0 until p.childCount) {
+                    val c = p.getChild(i) ?: continue
+                    try {
+                        if (c === n) continue
+                        val t = (c.text?.toString() ?: "").trim()
+                        if (t.isEmpty() || t.length > 60) continue
+                        if (t.any { it.code in 0x4E00..0x9FFF } && !t.contains("认识") && !t.contains("模糊")) {
+                            return t
+                        }
+                    } finally {
+                        c.recycle()
+                    }
+                }
+            } finally {
+                p.recycle()
+            }
+            ""
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
     private fun sameWord(a: String, b: String): Boolean {
         return normWord(a) == normWord(b)
     }
@@ -285,6 +486,7 @@ class CuociAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         LogStore.add("SVC", "服务已断开（系统关闭了无障碍开关？）")
+        if (harvesting) finishHarvest("服务被断开，先停下")
         flushUsage()
         mainHandler.removeCallbacks(pollRunnable)
         mainHandler.removeCallbacks(heartbeat)
@@ -294,6 +496,7 @@ class CuociAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         flushUsage()
+        stopHarvestRunnable()
         mainHandler.removeCallbacks(checkRunnable)
         mainHandler.removeCallbacks(dumpRunnable)
         mainHandler.removeCallbacks(pollRunnable)

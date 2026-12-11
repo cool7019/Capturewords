@@ -1,0 +1,669 @@
+package com.shilin.cuoci
+
+import android.app.DatePickerDialog
+import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import java.nio.ByteBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+
+/**
+ * 导入单词本（v3.4）。
+ *
+ * 干三件事：把外部词表读进来 → 先在页面上给一份预览（能导入多少、跳过多少、哪些认不出）
+ * → 用户确认后才写进错词本，写错了还能一键撤销。
+ *
+ * 解析规则全在 [WordBookImport] 里，这里只管选文件、贴文本和落盘。
+ */
+class ImportWordsActivity : AppCompatActivity() {
+
+    private lateinit var tvTarget: TextView
+    private lateinit var tvResult: TextView
+    private lateinit var tvSample: TextView
+    private lateinit var tvUndo: TextView
+    private lateinit var tvHarvest: TextView
+    private lateinit var btnImport: Button
+    private lateinit var btnUndo: Button
+    private lateinit var btnHarvest: Button
+    private lateinit var btnHarvestStop: Button
+
+    private var preview: WordBookImport.Preview? = null
+    private var targetDay = ""
+    private val main = Handler(Looper.getMainLooper())
+    private var busy = false
+    /** 已经拿来做过预览的那次抓取（用 startedAt 当版本号），避免重复刷预览 */
+    private var harvestConsumed = -1L
+    private val tick = object : Runnable {
+        override fun run() {
+            refreshHarvest()
+            if (WordHarvest.running) main.postDelayed(this, 1000L)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        SkinManager.apply(this, true)
+        super.onCreate(savedInstanceState)
+        targetDay = DayUtil.todayKey()
+
+        val scroll = ScrollView(this)
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setPadding(dp(16), dp(12), dp(16), dp(20))
+        scroll.addView(root)
+
+        val head = TextView(this)
+        head.text = "两个来源：直接从「不背单词」的单词列表页抓整本词书，或者导入 txt / csv / json 文件。\n" +
+            "两种都先预览、再落盘；导进来的词会进错词本，跟抓错的词一样参与例句、短文、拆句和统计。"
+        head.textSize = 13f
+        head.setTextColor(SkinManager.textSub(this))
+        head.setLineSpacing(dp(4).toFloat(), 1f)
+        root.addView(head)
+
+        // --- 方式一：直接从不背单词抓词书 ---
+        val t1 = TextView(this)
+        t1.text = "① 直接从「不背单词」抓词书"
+        t1.textSize = 16f
+        t1.setTypeface(t1.typeface, android.graphics.Typeface.BOLD)
+        t1.setTextColor(SkinManager.textMain(this))
+        t1.setPadding(dp(2), dp(18), dp(2), dp(6))
+        root.addView(t1)
+
+        tvHarvest = TextView(this)
+        tvHarvest.textSize = 13.5f
+        tvHarvest.setTextColor(SkinManager.textSub(this))
+        tvHarvest.setLineSpacing(dp(4).toFloat(), 1f)
+        tvHarvest.text = "把整本词书一次性导进来：App 用无障碍服务在「不背单词」的单词列表页自动一屏一屏往下抄，不碰它的数据库、不需要 root，也不用你手动导出文件。"
+        root.addView(tvHarvest)
+
+        btnHarvest = Button(this)
+        btnHarvest.text = "开始抓取整本词书"
+        btnHarvest.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        btnHarvest.setPadding(0, dp(6), 0, 0)
+        btnHarvest.setOnClickListener { confirmHarvest() }
+        root.addView(btnHarvest)
+
+        btnHarvestStop = Button(this)
+        btnHarvestStop.text = "停止抓取，先看看抓到多少"
+        btnHarvestStop.visibility = View.GONE
+        btnHarvestStop.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        btnHarvestStop.setOnClickListener {
+            CuociAccessibilityService.instance?.stopHarvest("你点了停止")
+            refreshHarvest()
+        }
+        root.addView(btnHarvestStop)
+
+        val t2 = TextView(this)
+        t2.text = "② 或者导入文件 / 粘贴文本"
+        t2.textSize = 16f
+        t2.setTypeface(t2.typeface, android.graphics.Typeface.BOLD)
+        t2.setTextColor(SkinManager.textMain(this))
+        t2.setPadding(dp(2), dp(20), dp(2), dp(6))
+        root.addView(t2)
+
+        // --- 三个入口按钮 ---
+        val row1 = LinearLayout(this)
+        row1.orientation = LinearLayout.HORIZONTAL
+        row1.setPadding(0, dp(12), 0, 0)
+
+        val btnPick = Button(this)
+        btnPick.text = "选文件"
+        btnPick.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        btnPick.setOnClickListener { pickFile() }
+
+        val btnPaste = Button(this)
+        btnPaste.text = "粘贴文本"
+        btnPaste.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        btnPaste.setOnClickListener { showPasteDialog() }
+
+        val btnHelp = Button(this)
+        btnHelp.text = "看格式"
+        btnHelp.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        btnHelp.setOnClickListener { showHelp() }
+
+        row1.addView(btnPick)
+        row1.addView(btnPaste)
+        row1.addView(btnHelp)
+        root.addView(row1)
+
+        // --- 目标日期 ---
+        tvTarget = TextView(this)
+        tvTarget.textSize = 15f
+        tvTarget.setTextColor(SkinManager.textMain(this))
+        tvTarget.setPadding(dp(2), dp(14), dp(2), dp(4))
+        root.addView(tvTarget)
+
+        val row2 = LinearLayout(this)
+        row2.orientation = LinearLayout.HORIZONTAL
+
+        btnImport = Button(this)
+        btnImport.text = "导入"
+        btnImport.isEnabled = false
+        btnImport.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2.2f)
+        btnImport.setOnClickListener { doImport() }
+
+        val btnDate = Button(this)
+        btnDate.text = "改日期"
+        btnDate.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        btnDate.setOnClickListener { pickDate() }
+
+        row2.addView(btnImport)
+        row2.addView(btnDate)
+        root.addView(row2)
+
+        // --- 预览区 ---
+        tvResult = TextView(this)
+        tvResult.textSize = 14f
+        tvResult.setTextColor(SkinManager.textMain(this))
+        tvResult.setLineSpacing(dp(5).toFloat(), 1f)
+        tvResult.setPadding(dp(2), dp(14), dp(2), 0)
+        root.addView(tvResult)
+
+        tvSample = TextView(this)
+        tvSample.textSize = 13f
+        tvSample.setTextColor(SkinManager.textSub(this))
+        tvSample.setLineSpacing(dp(4).toFloat(), 1f)
+        tvSample.setPadding(dp(2), dp(8), dp(2), 0)
+        root.addView(tvSample)
+
+        // --- 撤销区 ---
+        tvUndo = TextView(this)
+        tvUndo.textSize = 12.5f
+        tvUndo.setTextColor(SkinManager.textTertiary(this))
+        tvUndo.setPadding(dp(2), dp(18), dp(2), dp(4))
+        root.addView(tvUndo)
+
+        btnUndo = Button(this)
+        btnUndo.text = "撤销上次导入"
+        btnUndo.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        btnUndo.setOnClickListener { confirmUndo() }
+        root.addView(btnUndo)
+
+        val foot = TextView(this)
+        foot.text = "导入只新增、不覆盖：错词本里已有的词会跳过，缺音标/释义的会顺手补上。"
+        foot.textSize = 12f
+        foot.setTextColor(SkinManager.textTertiary(this))
+        foot.setPadding(dp(2), dp(16), dp(2), 0)
+        root.addView(foot)
+
+        setContentView(scroll)
+        refreshHeader()
+    }
+
+    // ---------------- 方式一：抓「不背单词」的词书 ----------------
+
+    private fun confirmHarvest() {
+        val svc = CuociAccessibilityService.instance
+        if (svc == null) {
+            AlertDialog.Builder(this)
+                .setTitle("先打开无障碍服务")
+                .setMessage(
+                    "抓词书靠无障碍服务读「不背单词」屏幕上的文字，得先在系统设置里把它打开" +
+                        "（本 App 平时抓错词也是靠它）。"
+                )
+                .setPositiveButton("去打开") { _, _ ->
+                    try {
+                        startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    } catch (e: Exception) {
+                        toast("打不开系统设置，手动去：设置 → 无障碍")
+                    }
+                }
+                .setNegativeButton("取消", null)
+                .show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("怎么抓")
+            .setMessage(
+                "1. 点「开始」，然后切到「不背单词」\n" +
+                    "2. 进到 词书 → 当前词书 → 单词列表（能看到一整屏英文单词的那页）\n" +
+                    "3. 停在那页别动，App 会自己一屏一屏往下翻\n" +
+                    "4. 抓完（或到底）切回来，词会进下面的预览，确认后再导入\n\n" +
+                    "抓的只是屏幕上显示的文字：不改「不背单词」里的任何数据，也不需要 root。"
+            )
+            .setPositiveButton("开始") { _, _ -> beginHarvest() }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun beginHarvest() {
+        val svc = CuociAccessibilityService.instance
+        if (svc == null) {
+            toast("无障碍服务没连上，去系统设置里关一次再打开")
+            return
+        }
+        WordHarvest.reset()
+        harvestConsumed = -1L
+        svc.startHarvest()
+        btnHarvestStop.visibility = View.VISIBLE
+        toast("已开始：现在切到「不背单词」的单词列表页")
+        main.removeCallbacks(tick)
+        main.postDelayed(tick, 800L)
+    }
+
+    private fun refreshHarvest() {
+        if (!::tvHarvest.isInitialized) return
+        val n = WordHarvest.count()
+        if (WordHarvest.running) {
+            btnHarvestStop.visibility = View.VISIBLE
+            tvHarvest.text = "抓取中：已抓 " + n + " 个词 · 滚动 " + WordHarvest.scrolls + " 次\n" + WordHarvest.hint
+            return
+        }
+        btnHarvestStop.visibility = View.GONE
+        if (WordHarvest.startedAt <= 0L) return
+
+        if (n > 0) {
+            val why = if (WordHarvest.finishReason.isBlank()) "已停止" else WordHarvest.finishReason
+            tvHarvest.text = "抓取结束：共 " + n + " 个词（" + why + "）\n" +
+                "已经按错词本去重做成预览，确认没问题就点下面的导入。"
+            if (harvestConsumed != WordHarvest.startedAt) {
+                harvestConsumed = WordHarvest.startedAt
+                useHarvest()
+            }
+        } else {
+            val why = if (WordHarvest.finishReason.isBlank()) "已停止" else WordHarvest.finishReason
+            tvHarvest.text = "这次没抓到词（" + why + "）。\n" +
+                "确认停在「单词列表」页：一屏全是英文单词，而且上下能滑动。"
+        }
+    }
+
+    /** 把抓到的词做成预览，后面走和文件导入完全一样的落盘流程。 */
+    private fun useHarvest() {
+        val items = WordHarvest.items()
+        if (items.isEmpty() || busy) return
+        busy = true
+        btnImport.isEnabled = false
+        btnImport.text = "整理中…"
+        Thread {
+            var p: WordBookImport.Preview? = null
+            try {
+                p = WordBookImport.previewOf(items, WordStore.existingWords(), "不背单词抓取")
+            } catch (e: Exception) {
+                // 走到这里就让用户再抓一次，不改动已抓到的数据
+            }
+            val pp = p
+            main.post {
+                busy = false
+                if (pp == null) {
+                    btnImport.isEnabled = false
+                    btnImport.text = "整理失败，再抓一次"
+                    return@post
+                }
+                preview = pp
+                renderPreview(pp, "不背单词抓取")
+                btnImport.isEnabled = pp.ok
+                btnImport.text = if (pp.ok) {
+                    "导入到 " + DayUtil.shortLabel(targetDay) + " 的错词本"
+                } else {
+                    "没有可导入的新词"
+                }
+            }
+        }.start()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshHeader()
+        refreshHarvest()
+        if (WordHarvest.running) {
+            main.removeCallbacks(tick)
+            main.postDelayed(tick, 800L)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        main.removeCallbacks(tick)
+    }
+
+    // ---------------- 入口：选文件 / 贴文本 ----------------
+
+    private fun pickFile() {
+        if (busy) return
+        try {
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+            i.addCategory(Intent.CATEGORY_OPENABLE)
+            i.type = "*/*"
+            i.putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf("text/plain", "text/csv", "text/comma-separated-values", "application/json", "*/*")
+            )
+            startActivityForResult(i, REQ_FILE)
+        } catch (e: Exception) {
+            toast("打不开文件选择器：" + e.message)
+        }
+    }
+
+    private fun showPasteDialog() {
+        val input = EditText(this)
+        input.hint = "一行一个词，也可以 单词|释义，直接粘进来"
+        input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        input.textSize = 14f
+        input.minLines = 6
+        input.gravity = Gravity.TOP
+        input.setPadding(dp(20), dp(12), dp(20), dp(12))
+
+        AlertDialog.Builder(this)
+            .setTitle("粘贴单词本")
+            .setView(input)
+            .setPositiveButton("解析") { _, _ ->
+                val t = input.text.toString()
+                if (t.isBlank()) {
+                    toast("内容是空的")
+                    return@setPositiveButton
+                }
+                parseAsync(t, "粘贴的文本")
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_FILE || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        val name = displayName(uri) ?: (uri.lastPathSegment?.substringAfterLast('/') ?: "文件")
+        try {
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw RuntimeException("打不开这个文件")
+            if (bytes.isEmpty()) {
+                toast("文件是空的")
+                return
+            }
+            if (bytes.size > 8 * 1024 * 1024) {
+                toast("文件太大（超过 8 MB），先拆小一点")
+                return
+            }
+            parseAsync(decode(bytes), name)
+        } catch (e: Exception) {
+            AlertDialog.Builder(this)
+                .setTitle("读不了这个文件")
+                .setMessage("" + e.message + "\n\n确认是 txt / csv / json，不是压缩包或加密文件；也可以直接复制内容用「粘贴文本」。")
+                .setPositiveButton("知道了", null)
+                .show()
+        }
+    }
+
+    /** 系统选择器给的 uri 只有 id（msf:67），真实文件名要查 DISPLAY_NAME */
+    private fun displayName(uri: android.net.Uri): String? {
+        return try {
+            contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (i >= 0 && c.moveToFirst()) c.getString(i) else null
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** UTF-8 读不了就按 GB18030（兼容 GBK）再读，Windows 导出的 txt 常见 */
+    private fun decode(bytes: ByteArray): String {
+        return try {
+            val dec = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            dec.decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (e: Exception) {
+            String(bytes, Charset.forName("GB18030"))
+        }
+    }
+
+    // ---------------- 解析 ----------------
+
+    private fun parseAsync(text: String, from: String) {
+        val act = this
+        busy = true
+        btnImport.isEnabled = false
+        btnImport.text = "解析中…"
+        tvResult.text = "正在解析「" + from + "」…"
+        tvSample.text = ""
+
+        Thread {
+            var p: WordBookImport.Preview? = null
+            var err: String? = null
+            try {
+                p = WordBookImport.parse(text, WordStore.existingWords())
+            } catch (e: Exception) {
+                err = e.message ?: e.toString()
+            }
+            main.post {
+                busy = false
+                preview = p
+                if (p == null) {
+                    tvResult.text = "解析失败：" + err
+                    refreshHeader()
+                    return@post
+                }
+                act.renderPreview(p, from)
+                btnImport.isEnabled = p.ok
+                if (!p.ok) btnImport.text = "没有可导入的新词"
+                else btnImport.text = "导入到 " + DayUtil.shortLabel(targetDay) + " 的错词本"
+            }
+        }.start()
+    }
+
+    private fun renderPreview(p: WordBookImport.Preview, from: String) {
+        val sb = StringBuilder()
+        sb.append("来源：").append(from).append(" · ").append(p.format).append("\n")
+        sb.append("有效 ").append(p.lines).append(" 行 → 去重后 ").append(p.items.size + p.dup).append(" 个词\n\n")
+        if (p.ok) {
+            sb.append("✅ 可以导入 ").append(p.items.size).append(" 个新词")
+        } else {
+            sb.append("⚠️ 没有可导入的新词")
+        }
+        if (p.dup > 0) sb.append("\n· 错词本里已经有 ").append(p.dup).append(" 个，跳过")
+        if (p.repeatInFile > 0) sb.append("\n· 文件内重复 ").append(p.repeatInFile).append(" 个，已合并")
+        if (p.invalid > 0) sb.append("\n· 认不出 ").append(p.invalid).append(" 行，已忽略")
+        tvResult.text = sb.toString()
+
+        if (p.sample.isEmpty()) {
+            tvSample.text = ""
+        } else {
+            val s = StringBuilder("样例：")
+            for ((i, item) in p.sample.withIndex()) {
+                if (i > 0) s.append("　·　")
+                s.append(item.word)
+                if (item.meaning.isNotEmpty()) s.append(" ").append(item.meaning.take(18))
+            }
+            tvSample.text = s.toString()
+        }
+    }
+
+    // ---------------- 落盘 / 撤销 ----------------
+
+    private fun doImport() {
+        val p = preview ?: return
+        if (!p.ok || busy) return
+        val act = this
+        busy = true
+        btnImport.isEnabled = false
+        btnImport.text = "写入中…"
+        val day = targetDay
+        val items = p.items
+
+        Thread {
+            var added = 0
+            var err: String? = null
+            try {
+                val recs = ArrayList<WordStore.Rec>(items.size)
+                for (it in items) recs.add(WordStore.Rec(it.word, "导入", 0L, it.phonetic, it.meaning))
+                added = WordStore.addBatch(recs, day, "导入")
+                if (added > 0) Prefs.setLastImport(act, day, items.map { it.word })
+            } catch (e: Exception) {
+                err = e.message ?: e.toString()
+            }
+            main.post {
+                busy = false
+                refreshHeader()
+                if (err != null) {
+                    tvResult.text = "写入失败：" + err + "\n\n文件没动，可以再点一次导入。"
+                    btnImport.isEnabled = true
+                    return@post
+                }
+                preview = null
+                btnImport.isEnabled = false
+                btnImport.text = "已导入，可再选一个文件"
+
+                val sb = StringBuilder()
+                sb.append("已把 ").append(added).append(" 个词写进 ").append(day).append(" 的错词本。\n")
+                sb.append("回到首页就能看到，也能直接拿去生成例句/短文。")
+                val p2 = p
+                val skipped = StringBuilder()
+                if (p2.dup > 0) skipped.append("已有 ").append(p2.dup).append(" 个")
+                if (p2.repeatInFile > 0) {
+                    if (skipped.isNotEmpty()) skipped.append("、")
+                    skipped.append("文件内重复 ").append(p2.repeatInFile).append(" 个")
+                }
+                if (skipped.isNotEmpty()) sb.append("\n跳过：").append(skipped)
+                if (p2.invalid > 0) sb.append("\n忽略：").append(p2.invalid).append(" 行认不出")
+
+                tvResult.text = sb.toString()
+                tvSample.text = ""
+
+                AlertDialog.Builder(act)
+                    .setTitle("导入完成")
+                    .setMessage(sb.toString())
+                    .setPositiveButton("好", null)
+                    .setNeutralButton("撤销这次导入") { _, _ -> act.undo(day) }
+                    .show()
+            }
+        }.start()
+    }
+
+    private fun confirmUndo() {
+        val day = Prefs.lastImportDay(this)
+        val words = Prefs.lastImportWords(this)
+        if (day.isEmpty() || words.isEmpty()) {
+            toast("没有可撤销的导入记录")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("撤销上次导入")
+            .setMessage("会把 " + day + " 里由导入产生的 " + words.size + " 个词删掉。\n手动抓的错词不受影响。")
+            .setPositiveButton("撤销") { _, _ -> undo(day) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun undo(day: String) {
+        val words = Prefs.lastImportWords(this)
+        if (words.isEmpty()) {
+            toast("没有可撤销的记录")
+            return
+        }
+        if (busy) return
+        val act = this
+        busy = true
+        btnUndo.isEnabled = false
+        Thread {
+            var removed = 0
+            try {
+                removed = WordStore.rollback(day, words, "导入")
+            } catch (e: Exception) {
+                // 撤销失败不清记录，允许再试
+                main.post {
+                    busy = false
+                    btnUndo.isEnabled = true
+                    act.toast("撤销失败：" + e.message)
+                }
+                return@Thread
+            }
+            val n = removed
+            main.post {
+                busy = false
+                btnUndo.isEnabled = true
+                Prefs.clearLastImport(act)
+                act.toast("已撤销 " + n + " 个词")
+                tvResult.text = "已撤销 " + n + " 个词（" + day + "）。"
+                refreshHeader()
+            }
+        }.start()
+    }
+
+    // ---------------- 日期 ----------------
+
+    private fun pickDate() {
+        val cal = Calendar.getInstance()
+        try {
+            cal.time = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).parse(targetDay) ?: cal.time
+        } catch (e: Exception) {
+            // 解析不了就用今天
+        }
+        DatePickerDialog(
+            this,
+            { _, y, m, d ->
+                targetDay = String.format(Locale.getDefault(), "%04d-%02d-%02d", y, m + 1, d)
+                refreshHeader()
+                val p = preview
+                if (p != null && p.ok) btnImport.text = "导入到 " + DayUtil.shortLabel(targetDay) + " 的错词本"
+            },
+            cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)
+        ).show()
+    }
+
+    private fun refreshHeader() {
+        val today = DayUtil.todayKey()
+        tvTarget.text = "归到日期：" + targetDay + if (targetDay == today) "（今天）" else ""
+
+        val day = Prefs.lastImportDay(this)
+        val words = Prefs.lastImportWords(this)
+        if (day.isEmpty() || words.isEmpty()) {
+            tvUndo.text = "上次导入：无"
+            btnUndo.isEnabled = false
+        } else {
+            tvUndo.text = "上次导入：" + day + " · " + words.size + " 个词（可撤销）"
+            btnUndo.isEnabled = true
+        }
+    }
+
+    // ---------------- 杂项 ----------------
+
+    private fun showHelp() {
+        val msg = "txt / csv / json 都认，UTF-8 或 GBK 都行。\n\n" +
+            "① 一行一个词\ndiligent\n\n" +
+            "② 单词 + 释义，用 | 或逗号隔开\ndiligent|adj. 勤奋的\ndiligent, adj. 勤奋的\n\n" +
+            "③ 单词 后面直接跟中文（空格隔开也认）\ndiligent adj. 勤奋的\n\n" +
+            "④ CSV 带表头（Excel 另存为 CSV 就是这种）\nword,meaning\n" +
+            "diligent,adj. 勤奋的\n\n" +
+            "⑤ JSON 数组\n" +
+            "[{\"word\":\"diligent\",\"meaning\":\"adj. 勤奋的\",\"phonetic\":\"ˈdɪlɪdʒənt\"}]\n" +
+            "也认 [\"diligent\",\"dutiful\"] 和 {\"diligent\":\"勤奋的\"}\n\n" +
+            "规则：# 或 // 开头的行当注释跳过；1. 2) - • 这类序号会自动去掉；音标用 [ ] 或 / / 包住会被单独取出来；同一个词只留一条，错词本里已存在的会跳过。"
+        AlertDialog.Builder(this)
+            .setTitle("支持的格式")
+            .setMessage(msg)
+            .setPositiveButton("好", null)
+            .show()
+    }
+
+    private fun toast(s: String) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    companion object {
+        private const val REQ_FILE = 3101
+    }
+}

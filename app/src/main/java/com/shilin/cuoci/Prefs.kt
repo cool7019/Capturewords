@@ -214,6 +214,31 @@ object Prefs {
         sp(ctx).edit().putLong("cloud_last_pull", t).apply()
     }
 
+    // ---------- 单词本导入（v3.4）----------
+    // 记上次导入的日期与词表，供「撤销上次导入」用；最多留 5000 个词，避免 prefs 过大
+    fun lastImportDay(ctx: Context): String = sp(ctx).getString("imp_day", "") ?: ""
+
+    fun lastImportWords(ctx: Context): List<String> {
+        val s = sp(ctx).getString("imp_words", "") ?: ""
+        if (s.isBlank()) return emptyList()
+        return s.split('\n').filter { it.isNotBlank() }
+    }
+
+    fun lastImportTime(ctx: Context): Long = sp(ctx).getLong("imp_time", 0L)
+
+    fun setLastImport(ctx: Context, day: String, words: List<String>) {
+        val keep = if (words.size > 5000) words.subList(0, 5000) else words
+        sp(ctx).edit()
+            .putString("imp_day", day)
+            .putString("imp_words", keep.joinToString("\n"))
+            .putLong("imp_time", System.currentTimeMillis())
+            .apply()
+    }
+
+    fun clearLastImport(ctx: Context) {
+        sp(ctx).edit().remove("imp_day").remove("imp_words").remove("imp_time").apply()
+    }
+
     fun cloudLastError(ctx: Context): String = sp(ctx).getString("cloud_last_err", "") ?: ""
 
     fun setCloudLastError(ctx: Context, v: String) {

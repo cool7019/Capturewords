@@ -414,6 +414,22 @@
             android:layout_marginTop="8dp"
             android:text="清空我导入的词（内置保留）" />
 
+        <Button
+            android:id="@+id/btnImportWords"
+            style="@style/Widget.BrandButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="导入单词本（txt / csv / json）" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="把别的 App 导出的词表、教材词表导进错词本：先预览去重结果，确认后才写；写错了可一键撤销。"
+            android:textColor="#777777"
+            android:textSize="12sp" />
+
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"

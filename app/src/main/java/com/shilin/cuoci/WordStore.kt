@@ -339,6 +339,82 @@ object WordStore {
         return added
     }
 
+    // ===== 单词本导入（v3.4）=====
+
+    /** 错词本里已经出现过的所有词（小写），导入前用来去重。 */
+    @Synchronized
+    fun existingWords(): Set<String> {
+        val set = HashSet<String>()
+        for (list in data.values) for (r in list) set.add(r.word.lowercase(Locale.getDefault()))
+        return set
+    }
+
+    /**
+     * 批量写入（导入单词本专用）：整批只落盘一次，不逐词发广播。
+     * 同一个词在任意一天已经存在，就不重复新增，只把缺的音标/释义补上。
+     * @return 实际新增的条数
+     */
+    @Synchronized
+    fun addBatch(items: List<Rec>, day: String, reason: String): Int {
+        if (items.isEmpty()) return 0
+        val list = data.getOrPut(day) { ArrayList() }
+        // 当天的词 → 下标；其他天的词只记「已存在」，不参与补全
+        val inDay = HashMap<String, Int>()
+        for (i in list.indices) inDay[list[i].word.lowercase(Locale.getDefault())] = i
+        val elsewhere = HashSet<String>()
+        for ((d, l) in data) {
+            if (d == day) continue
+            for (r in l) elsewhere.add(r.word.lowercase(Locale.getDefault()))
+        }
+
+        var added = 0
+        for (rec in items) {
+            val w = rec.word.trim()
+            if (w.isEmpty()) continue
+            val k = w.lowercase(Locale.getDefault())
+            val idx = inDay[k]
+            if (idx != null) {
+                val old = list[idx]
+                val ph = if (old.phonetic.isEmpty()) rec.phonetic else old.phonetic
+                val m = if (old.meaning.isEmpty()) rec.meaning else old.meaning
+                if (ph != old.phonetic || m != old.meaning) {
+                    list[idx] = Rec(old.word, old.reason, old.time, ph, m)
+                }
+                continue
+            }
+            if (elsewhere.contains(k)) continue
+            list.add(Rec(w, reason, System.currentTimeMillis(), rec.phonetic, rec.meaning))
+            inDay[k] = list.size - 1
+            added++
+        }
+
+        if (added > 0) {
+            save()
+            LogStore.add("REC", "导入单词本：新增 " + added + " 个词（" + day + "，来源 " + reason + "）")
+        }
+        return added
+    }
+
+    /** 撤销一次导入：只删该天里 reason 匹配、且在这次名单里的词。 */
+    @Synchronized
+    fun rollback(day: String, words: Collection<String>, reason: String): Int {
+        val list = data[day] ?: return 0
+        if (list.isEmpty()) return 0
+        val keys = HashSet<String>()
+        for (w in words) keys.add(w.lowercase(Locale.getDefault()))
+        val before = list.size
+        list.removeAll { r ->
+            r.reason == reason && keys.contains(r.word.lowercase(Locale.getDefault()))
+        }
+        val removed = before - list.size
+        if (removed > 0) {
+            if (list.isEmpty()) data.remove(day)
+            save()
+            LogStore.add("REC", "撤销导入：删除 " + removed + " 个词（" + day + "）")
+        }
+        return removed
+    }
+
     private fun load() {
         val f = file() ?: return
         if (!f.exists()) return
