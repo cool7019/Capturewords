@@ -10,8 +10,8 @@ android {
         applicationId "com.shilin.cuoci"
         minSdk 30
         targetSdk 31
-        versionCode 35
-        versionName "3.8"
+        versionCode 36
+        versionName "3.9"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -52,6 +52,8 @@ dependencies {
     implementation 'androidx.appcompat:appcompat:1.3.0'
     implementation 'com.google.android.material:material:1.4.0'
     implementation 'androidx.constraintlayout:constraintlayout:2.0.4'
+    // 离线文字识别（v3.9）：从截图/词书图片里读出英文单词，不需要联网、不依赖 Google Play 服务
+    implementation 'com.google.mlkit:text-recognition:16.0.0'
     testImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'androidx.test.ext:junit:1.1.3'
     androidTestImplementation 'androidx.test.espresso:espresso-core:3.4.0'

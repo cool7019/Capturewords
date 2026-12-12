@@ -68,8 +68,8 @@ class ImportWordsActivity : AppCompatActivity() {
         scroll.addView(root)
 
         val head = TextView(this)
-        head.text = "两个来源：直接从「不背单词」的单词列表页抓整本词书，或者导入 txt / csv / json 文件。\n" +
-            "两种都先预览、再落盘；导进来的词会进错词本，跟抓错的词一样参与例句、短文、拆句和统计。"
+        head.text = "三个来源：从「不背单词」单词列表抓整本词书、导入 txt / csv / json 文件、或从词书图片 / 截图识别单词。\n" +
+            "三种都先预览、再落盘；导进来的词会进单词本，跟抓错的词一样参与例句、短文、拆句和统计。"
         head.textSize = 13f
         head.setTextColor(SkinManager.textSub(this))
         head.setLineSpacing(dp(4).toFloat(), 1f)
@@ -144,6 +144,24 @@ class ImportWordsActivity : AppCompatActivity() {
         row1.addView(btnPaste)
         row1.addView(btnHelp)
         root.addView(row1)
+
+        // --- 图片识别（v3.9）：截图 / 词书图片里读出单词 ---
+        val btnImage = Button(this)
+        btnImage.text = "从图片识别单词（截图也行）"
+        btnImage.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        btnImage.setPadding(0, dp(6), 0, 0)
+        btnImage.setOnClickListener { pickImage() }
+        root.addView(btnImage)
+
+        val tvImageHint = TextView(this)
+        tvImageHint.text = "选一张清晰的词书 / 单词表截图，离线识别出英文单词，下面走和文件导入一样的预览、去重、落盘。"
+        tvImageHint.textSize = 12f
+        tvImageHint.setTextColor(SkinManager.textTertiary(this))
+        tvImageHint.setPadding(dp(2), dp(6), dp(2), 0)
+        root.addView(tvImageHint)
 
         // --- 目标日期 ---
         tvTarget = TextView(this)
@@ -355,6 +373,39 @@ class ImportWordsActivity : AppCompatActivity() {
         }
     }
 
+    private fun pickImage() {
+        if (busy) return
+        try {
+            val i = Intent(Intent.ACTION_PICK)
+            i.type = "image/*"
+            startActivityForResult(i, REQ_IMAGE)
+        } catch (e: Exception) {
+            toast("打不开相册：" + e.message)
+        }
+    }
+
+    private fun runOcr(uri: android.net.Uri) {
+        busy = true
+        btnImport.isEnabled = false
+        btnImport.text = "识别中…"
+        tvResult.text = "正在识别图片文字…"
+        tvSample.text = ""
+        ImageOcr.recognize(this, uri, object : ImageOcr.Callback {
+            override fun onSuccess(text: String) {
+                busy = false
+                parseAsync(text, "图片识别")
+            }
+
+            override fun onFailure(msg: String) {
+                busy = false
+                btnImport.isEnabled = false
+                btnImport.text = "识别失败"
+                tvResult.text = msg
+                toast(msg)
+            }
+        })
+    }
+
     private fun showPasteDialog() {
         val input = EditText(this)
         input.hint = "一行一个词，也可以 单词|释义，直接粘进来"
@@ -381,6 +432,12 @@ class ImportWordsActivity : AppCompatActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_IMAGE) {
+            if (resultCode != RESULT_OK) return
+            val uri = data?.data ?: return
+            runOcr(uri)
+            return
+        }
         if (requestCode != REQ_FILE || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         val name = displayName(uri) ?: (uri.lastPathSegment?.substringAfterLast('/') ?: "文件")
@@ -665,5 +722,6 @@ class ImportWordsActivity : AppCompatActivity() {
 
     companion object {
         private const val REQ_FILE = 3101
+        private const val REQ_IMAGE = 3102
     }
 }
