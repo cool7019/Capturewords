@@ -10,16 +10,21 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlin.math.roundToInt
+import java.util.concurrent.CountDownLatch
 
 /**
- * 图片识别（v3.9，v3.11 / v3.13 增强）：从截图 / 手写笔记照片里把文字读出来，交给导入流程解析。
+ * 图片识别（v3.9，v3.11 / v3.13 / v3.15 增强）：从截图 / 手写笔记 / 试卷照片里把文字读出来，
+ * 交给导入流程解析。全程离线。
  *
- * 用 ML Kit 内置拉丁文字模型，离线跑，不联网、不依赖 Google Play 服务。
- * v3.13 增强点（适配手写单词本照片）：
- *  1. 四方向（0/90/180/270）各跑一遍 OCR，按英文词数择优——手机侧拍 / 横拍的图常没有 EXIF 方向；
+ * 双引擎：
+ *  - ML Kit 拉丁模型：英文单词识别率高，负责英文主体；
+ *  - Tesseract（[TessOcr]）：eng+chi_sim 中英混排，补中文题干和 ML Kit 漏掉的词，两路结果按行合并去重。
+ *
+ * v3.13 保留的增强：
+ *  1. 四方向（0/90/180/270）各跑一遍，按英文词数择优——手机侧拍 / 横拍常没有 EXIF 方向；
  *  2. 预处理先把绿色作业纸格子线压成背景白，避免绿线被当成文字噪声；
- *  3. 解码上限提到 2560px，手写细笔画不至于被降采样吃掉；
- *  4. 最佳方向再跑一版高对比（近黑白）变体，按词数择优。
+ *  3. 解码上限 2560px，手写细笔画不至于被降采样吃掉；
+ *  4. 最佳方向再跑一版高对比（近黑白）变体择优。
  */
 object ImageOcr {
 
@@ -50,84 +55,83 @@ object ImageOcr {
                 return@Thread
             }
 
-            val client = TextRecognition.getClient(TextRecognizerOptions.Builder().build())
             val base = enhance(raw, false)
             raw.recycle()
 
-            // 先按四个方向各识别一遍，选出英文词最多的方向
-            recognizeOrientation(client, base, ROTATIONS, 0,
-                bestText = "", bestWords = emptySet(), bestRot = 0f, cb = cb)
-        }.start()
-    }
+            val client = TextRecognition.getClient(TextRecognizerOptions.Builder().build())
+            var bestText = ""
+            var bestWords: Set<String> = emptySet()
+            var bestRot = 0f
+            var bestBmp: Bitmap? = null
 
-    /** 逐方向 OCR 择优；全部跑完后再对最佳方向补一版高对比。 */
-    private fun recognizeOrientation(
-        client: com.google.mlkit.vision.text.TextRecognizer,
-        base: Bitmap,
-        rotations: List<Float>,
-        idx: Int,
-        bestText: String,
-        bestWords: Set<String>,
-        bestRot: Float,
-        cb: Callback
-    ) {
-        if (idx >= rotations.size) {
+            // 四个方向各跑一遍 ML Kit，按英文词数择优
+            for (rot in ROTATIONS) {
+                val bmp = if (rot == 0f) base else rotate(base, rot)
+                val text = mlPass(client, bmp)
+                val words = engWords(text)
+                if (words.size > bestWords.size) {
+                    bestBmp?.recycle()
+                    bestText = text
+                    bestWords = words
+                    bestRot = rot
+                    bestBmp = bmp
+                } else {
+                    bmp.recycle()
+                }
+            }
+
+            // 最佳方向再跑一版高对比（近黑白）变体
             val hard = enhance(base, true)
             base.recycle()
             val hardBmp = if (bestRot == 0f) hard else rotate(hard, bestRot)
             if (hardBmp !== hard) hard.recycle()
-            runPass(client, hardBmp) { hardText ->
-                client.close()
-                val hardWords = engWords(hardText)
-                if (hardWords.size > bestWords.size) {
-                    finish(cb, hardText, hardWords)
-                } else {
-                    finish(cb, bestText, bestWords)
-                }
+            val hardText = mlPass(client, hardBmp)
+            val hardWords = engWords(hardText)
+            if (hardWords.size > bestWords.size) {
+                bestBmp?.recycle()
+                bestText = hardText
+                bestWords = hardWords
+                bestBmp = hardBmp
+            } else {
+                hardBmp.recycle()
             }
-            return
-        }
+            client.close()
 
-        val rot = rotations[idx]
-        val bmp = if (rot == 0f) base else rotate(base, rot)
-        runPass(client, bmp) { text ->
-            val words = engWords(text)
-            var newText = bestText
-            var newWords = bestWords
-            var newRot = bestRot
-            if (words.size > bestWords.size) {
-                newText = text
-                newWords = words
-                newRot = rot
+            // Tesseract 中英混排兜底：在最佳方向位图上补中文 / 漏词
+            val tessText = bestBmp?.let { TessOcr.recognize(app, it) }.orEmpty()
+            bestBmp?.recycle()
+
+            val merged = mergeText(bestText, tessText)
+            if (merged.isBlank()) {
+                cb.onFailure("图片里没读出可识别的文字，换一张清晰、文字清楚、尽量摆正的照片再试")
+            } else {
+                cb.onSuccess(merged.trim())
             }
-            recognizeOrientation(client, base, rotations, idx + 1, newText, newWords, newRot, cb)
-        }
+        }.start()
     }
 
-    private fun finish(cb: Callback, text: String, words: Set<String>) {
-        if (text.isBlank() || words.isEmpty()) {
-            cb.onFailure("图片里没读出英文单词，换一张清晰、文字清楚、尽量摆正的照片再试")
-        } else {
-            cb.onSuccess(text.trim())
-        }
-    }
-
-    private fun runPass(
-        client: com.google.mlkit.vision.text.TextRecognizer,
-        bitmap: Bitmap,
-        onText: (String) -> Unit
-    ) {
+    /** ML Kit 单遍识别；后台线程里用 latch 等回调，返回空串表示这遍没读出东西。 */
+    private fun mlPass(client: com.google.mlkit.vision.text.TextRecognizer, bitmap: Bitmap): String {
+        val latch = CountDownLatch(1)
+        var out = ""
         val image = InputImage.fromBitmap(bitmap, 0)
         client.process(image)
             .addOnSuccessListener { result ->
-                val text = result.text.trim()
-                bitmap.recycle()
-                onText(text)
+                out = result.text.trim()
+                latch.countDown()
             }
-            .addOnFailureListener { e ->
-                bitmap.recycle()
-                onText("")
-            }
+            .addOnFailureListener { latch.countDown() }
+        latch.await()
+        return out
+    }
+
+    /** 两路结果按行合并：ML Kit 文本优先，Tesseract 里没出现过的非空行追加在后。 */
+    private fun mergeText(ml: String, tess: String): String {
+        if (tess.isBlank()) return ml
+        if (ml.isBlank()) return tess
+        val seen = ml.lines().map { it.trim().lowercase() }.toSet()
+        val extra = tess.lines().filter { it.isNotBlank() && it.trim().lowercase() !in seen }
+        return (ml.lines() + extra).joinToString("\n")
     }
 
     /** 灰度 + 亮度/对比度拉伸；highContrast 时压成近黑白，小字边缘更清楚。 */
@@ -167,9 +171,9 @@ object ImageOcr {
         val minSide = minOf(w, h)
         if (minSide < 1000) {
             val scale = 1000f / minSide
-            val nw = (w * scale).roundToInt().coerceAtLeast(w)
-            val nh = (h * scale).roundToInt().coerceAtLeast(h)
-            val big = Bitmap.createScaledBitmap(out, nw, nh, true)
+            val m = Matrix()
+            m.postScale(scale, scale)
+            val big = Bitmap.createBitmap(out, 0, 0, w, h, m, true)
             if (big !== out) out.recycle()
             return big
         }

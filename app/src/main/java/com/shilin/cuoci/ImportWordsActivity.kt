@@ -157,7 +157,7 @@ class ImportWordsActivity : AppCompatActivity() {
         root.addView(btnImage)
 
         val tvImageHint = TextView(this)
-        tvImageHint.text = "选一张清晰的词书 / 单词表截图，离线识别出英文单词，下面走和文件导入一样的预览、去重、落盘。"
+        tvImageHint.text = "选一张清晰的词书 / 单词表 / 试卷截图或照片，离线双引擎识别（ML Kit 英文 + Tesseract 中英混排），下面走和文件导入一样的预览、去重、落盘。"
         tvImageHint.textSize = 12f
         tvImageHint.setTextColor(SkinManager.textTertiary(this))
         tvImageHint.setPadding(dp(2), dp(6), dp(2), 0)
