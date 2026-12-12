@@ -13,14 +13,14 @@ import kotlin.math.roundToInt
 import java.util.concurrent.CountDownLatch
 
 /**
- * 图片识别（v3.9，v3.11 / v3.13 / v3.15 增强）：从截图 / 手写笔记 / 试卷照片里把文字读出来，
- * 交给导入流程解析。全程离线。
+ * 图片识别（v3.9，v3.11 / v3.13 / v3.15 增强，v3.18 加云端 VLM 优先）：从截图 / 手写笔记 / 试卷照片里把文字读出来，
+ * 交给导入流程解析。
  *
- * 双引擎：
- *  - ML Kit 拉丁模型：英文单词识别率高，负责英文主体；
- *  - Tesseract（[TessOcr]）：eng+chi_sim 中英混排，补中文题干和 ML Kit 漏掉的词，两路结果按行合并去重。
+ * 识别顺序：
+ *  - ① 云端 VLM（[VlmOcr]）：设置里开了且填了 Key / 地址 / 模型名就先走；断网、失败、返回空自动回落 ②；
+ *  - ② 本地离线双引擎：ML Kit 拉丁模型认英文主体，[TessOcr] eng+chi_sim 中英混排补中文题干和漏词，两路按行合并去重。
  *
- * v3.13 保留的增强：
+ * 离线增强：
  *  1. 四方向（0/90/180/270）各跑一遍，按英文词数择优——手机侧拍 / 横拍常没有 EXIF 方向；
  *  2. 预处理先把绿色作业纸格子线压成背景白，避免绿线被当成文字噪声；
  *  3. 解码上限 2560px，手写细笔画不至于被降采样吃掉；
@@ -53,6 +53,20 @@ object ImageOcr {
             } ?: run {
                 cb.onFailure("图片解码失败，换一张清晰的截图试试")
                 return@Thread
+            }
+
+            // 优先云端 VLM：开了且有 Key 就先交视觉大模型转写；失败 / 空内容再回落下面的离线双引擎。
+            if (VlmOcr.available(app)) {
+                try {
+                    val cloud = VlmOcr.recognize(app, raw)
+                    if (cloud.isNotBlank()) {
+                        raw.recycle()
+                        cb.onSuccess(cloud.trim())
+                        return@Thread
+                    }
+                } catch (e: Exception) {
+                    // 落到离线引擎：把云端失败原因留给上层看不到，离线结果照常可用
+                }
             }
 
             val base = enhance(raw, false)
