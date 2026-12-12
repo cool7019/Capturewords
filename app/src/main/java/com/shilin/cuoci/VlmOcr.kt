@@ -1,0 +1,152 @@
+package com.shilin.cuoci
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * 图片识别 · 云端 VLM（v3.18）：把截图 / 试卷照片直接交给支持视觉的大模型转写文字。
+ *
+ * 定位：
+ *  - 配好开关、Key、接口地址、模型名后，图片识别**优先**走这里；
+ *  - 没开 / 没填 Key / 断网 / 非 2xx / 返回空，调用方自动回落本地离线引擎（ML Kit 英文 + Tesseract 中英混排）；
+ *  - 走 OpenAI 兼容的 `/chat/completions`，图片以 `data:image/jpeg;base64,...` 放在 content 数组里，
+ *    只要是支持视觉的兼容站（GPT-4o / Qwen-VL / 混元视觉 / 中转站聚合模型等）都能接。
+ *
+ * 与 [Ai] 的区别：Ai 只做纯文本多轮对话；这里专门发「图 + 转写指令」，不共享文本生成的服务商选择。
+ */
+object VlmOcr {
+
+    private const val MAX_SIDE = 1600
+    private const val JPEG_QUALITY = 80
+
+    private val PROMPT =
+        "逐字转写这张图片里的全部文字，按原图行顺序输出，保留换行。" +
+            "不要翻译、不要解释、不要补全题目、不要加序号或额外说明；" +
+            "如果是单词表，每行一个词；如果是试卷，保留题干、选项、题号的原始顺序。"
+
+    /** 是否具备走云端识别的条件：开关打开且 Key 已填。 */
+    fun available(ctx: Context): Boolean =
+        Prefs.vlmOn(ctx) && Prefs.vlmKey(ctx).isNotBlank()
+
+    /**
+     * 识别一张位图，返回转写文本；任何问题都抛 [RuntimeException]，由上层回落离线引擎。
+     * 调用方必须在后台线程调用。
+     */
+    fun recognize(ctx: Context, bitmap: Bitmap): String {
+        val key = Prefs.vlmKey(ctx)
+        val model = Prefs.vlmModel(ctx).trim()
+        if (key.isBlank()) throw RuntimeException("还没填 VLM API Key")
+        if (model.isBlank()) throw RuntimeException("还没填 VLM 模型名（如 gpt-4o-mini / qwen-vl-max）")
+        val url = chatUrl(Prefs.vlmBase(ctx))
+        if (url.isBlank()) throw RuntimeException("还没填 VLM 接口地址（到 /v1 这一级）")
+
+        val dataUrl = "data:image/jpeg;base64," + encodeJpeg(bitmap)
+
+        val body = JSONObject()
+        body.put("model", model)
+        body.put("stream", false)
+        body.put("temperature", 0.1)
+        body.put("max_tokens", 1600)
+
+        val content = JSONArray()
+        content.put(JSONObject().put("type", "text").put("text", PROMPT))
+        content.put(
+            JSONObject().put("type", "image_url").put(
+                "image_url", JSONObject().put("url", dataUrl)
+            )
+        )
+        val msg = JSONObject().put("role", "user").put("content", content)
+        body.put("messages", JSONArray().put(msg))
+
+        val text: String
+        val code: Int
+        try {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 20000
+            conn.readTimeout = 90000
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            conn.setRequestProperty("Authorization", "Bearer " + key)
+
+            val writer = OutputStreamWriter(conn.outputStream, Charsets.UTF_8)
+            writer.write(body.toString())
+            writer.flush()
+            writer.close()
+
+            code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        } catch (e: IOException) {
+            throw RuntimeException("网络连不上：" + (e.message ?: "请求失败"))
+        }
+
+        if (code !in 200..299) throw RuntimeException(describeError(code, text))
+
+        val root = JSONObject(text)
+        val choices = root.optJSONArray("choices")
+            ?: throw RuntimeException("返回里没有 choices，可能是该模型不支持视觉输入")
+        if (choices.length() == 0) throw RuntimeException("返回里没有内容")
+        val contentText = choices.getJSONObject(0)
+            .optJSONObject("message")?.optString("content", "") ?: ""
+        val out = contentText.trim()
+        if (out.isBlank()) throw RuntimeException("VLM 返回了空内容")
+        return out
+    }
+
+    /** 把用户填的 base 统一成 /chat/completions；留空返回空串。 */
+    private fun chatUrl(base: String): String {
+        var b = base.trim()
+        if (b.isEmpty()) return ""
+        if (!b.startsWith("http://") && !b.startsWith("https://")) b = "https://" + b
+        b = b.trimEnd('/')
+        if (b.endsWith("/chat/completions")) return b
+        if (Regex(".*/v\\d+[a-z]?$").matches(b)) return b + "/chat/completions"
+        return b + "/v1/chat/completions"
+    }
+
+    /** 等比缩到长边 ≤ MAX_SIDE，JPEG 编码成 base64，控制请求体大小。 */
+    private fun encodeJpeg(src: Bitmap): String {
+        val w = src.width
+        val h = src.height
+        val longSide = maxOf(w, h)
+        val bmp = if (longSide > MAX_SIDE) {
+            val scale = MAX_SIDE.toFloat() / longSide
+            val nw = (w * scale).toInt().coerceAtLeast(1)
+            val nh = (h * scale).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(src, nw, nh, true)
+        } else src
+
+        val out = java.io.ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+        if (bmp !== src) bmp.recycle()
+        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }
+
+    private fun describeError(code: Int, body: String): String {
+        var msg = body.take(160)
+        try {
+            val o = JSONObject(body)
+            val e = o.optJSONObject("error")
+            val m = e?.optString("message", "") ?: ""
+            if (m.isNotBlank()) msg = m
+            else if (o.optString("message", "").isNotBlank()) msg = o.optString("message")
+        } catch (_: Exception) {
+        }
+        val hint = when {
+            code == 401 || code == 403 -> "（Key 无效或没开通视觉模型权限）"
+            code == 402 -> "（额度不足 / 该视觉模型没开通，先去控制台开通或换模型）"
+            code == 404 -> "（接口地址或模型名不对：地址填到 /v1，模型名用站点模型列表里的视觉模型）"
+            code == 429 -> "（请求太频繁，等几秒再试）"
+            else -> ""
+        }
+        return "HTTP " + code + "：" + msg + hint
+    }
+}
