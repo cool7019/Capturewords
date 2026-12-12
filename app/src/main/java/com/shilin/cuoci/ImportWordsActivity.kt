@@ -9,6 +9,7 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -27,7 +28,7 @@ import java.util.Locale
  * 导入单词本（v3.4）。
  *
  * 干三件事：把外部词表读进来 → 先在页面上给一份预览（能导入多少、跳过多少、哪些认不出）
- * → 用户确认后才写进错词本，写错了还能一键撤销。
+ * → 用户确认后才写进单词本，写错了还能一键撤销。
  *
  * 解析规则全在 [WordBookImport] 里，这里只管选文件、贴文本和落盘。
  */
@@ -42,6 +43,7 @@ class ImportWordsActivity : AppCompatActivity() {
     private lateinit var btnUndo: Button
     private lateinit var btnHarvest: Button
     private lateinit var btnHarvestStop: Button
+    private lateinit var chkOverlap: CheckBox
 
     private var preview: WordBookImport.Preview? = null
     private var targetDay = ""
@@ -188,6 +190,14 @@ class ImportWordsActivity : AppCompatActivity() {
         row2.addView(btnDate)
         root.addView(row2)
 
+        chkOverlap = CheckBox(this)
+        chkOverlap.text = "重叠词也补音标/释义（这些词已在单词本里）"
+        chkOverlap.textSize = 13f
+        chkOverlap.setTextColor(SkinManager.textSub(this))
+        chkOverlap.visibility = View.GONE
+        chkOverlap.setOnCheckedChangeListener { _, _ -> refreshImportButton(preview) }
+        root.addView(chkOverlap)
+
         // --- 预览区 ---
         tvResult = TextView(this)
         tvResult.textSize = 14f
@@ -219,7 +229,7 @@ class ImportWordsActivity : AppCompatActivity() {
         root.addView(btnUndo)
 
         val foot = TextView(this)
-        foot.text = "导入只新增、不覆盖：错词本里已有的词会跳过，缺音标/释义的会顺手补上。"
+        foot.text = "导入只新增、不覆盖：单词本里已有的词会跳过；勾选「重叠词也补音标/释义」后，才会把已有词缺的音标/释义补上。"
         foot.textSize = 12f
         foot.setTextColor(SkinManager.textTertiary(this))
         foot.setPadding(dp(2), dp(16), dp(2), 0)
@@ -268,7 +278,7 @@ class ImportWordsActivity : AppCompatActivity() {
     private fun beginHarvest() {
         val svc = CuociAccessibilityService.instance
         if (svc == null) {
-            toast("无障碍服务没连上，去系统设置里关一次再打开")
+            toast("无障碍服务没开启：去系统设置 → 无障碍打开后再抓")
             return
         }
         WordHarvest.reset()
@@ -294,16 +304,27 @@ class ImportWordsActivity : AppCompatActivity() {
         if (n > 0) {
             val why = if (WordHarvest.finishReason.isBlank()) "已停止" else WordHarvest.finishReason
             tvHarvest.text = "抓取结束：共 " + n + " 个词（" + why + "）\n" +
-                "已经按错词本去重做成预览，确认没问题就点下面的导入。"
+                "已经按单词本去重做成预览，确认没问题就点下面的导入。"
             if (harvestConsumed != WordHarvest.startedAt) {
                 harvestConsumed = WordHarvest.startedAt
                 useHarvest()
             }
         } else {
-            val why = if (WordHarvest.finishReason.isBlank()) "已停止" else WordHarvest.finishReason
-            tvHarvest.text = "这次没抓到词（" + why + "）。\n" +
-                "确认停在「单词列表」页：一屏全是英文单词，而且上下能滑动。"
+            tvHarvest.text = zeroHarvestMessage()
         }
+    }
+
+    /** 抓词 0 个时分三种情况：无障碍没开 / 页面不对 / 页面在但读不到词，提示各不相同。 */
+    private fun zeroHarvestMessage(): String {
+        val why = if (WordHarvest.finishReason.isBlank()) "已停止" else WordHarvest.finishReason
+        if (CuociAccessibilityService.instance == null) {
+            return "无障碍服务没开启：去系统设置 → 无障碍，把本 App 的开关打开后再抓。"
+        }
+        if (why.contains("前台") || why.contains("没到前台")) {
+            return "页面不对：先切到「不背单词」，进到能看到一整屏英文单词的单词列表页再抓。"
+        }
+        return "抓到 0 个词（" + why + "）：确认停在单词列表页，一屏全是英文单词、上下能滑动；" +
+            "读不到的词可以截图后用「图片识别」导入。"
     }
 
     /** 把抓到的词做成预览，后面走和文件导入完全一样的落盘流程。 */
@@ -315,27 +336,26 @@ class ImportWordsActivity : AppCompatActivity() {
         btnImport.text = "整理中…"
         Thread {
             var p: WordBookImport.Preview? = null
+            var err: String? = null
             try {
                 p = WordBookImport.previewOf(items, WordStore.existingWords(), "不背单词抓取")
             } catch (e: Exception) {
-                // 走到这里就让用户再抓一次，不改动已抓到的数据
+                err = e.message ?: e.toString()
+                LogStore.add("HARVEST", "抓词整理失败：" + err)
             }
             val pp = p
+            val pe = err
             main.post {
                 busy = false
                 if (pp == null) {
                     btnImport.isEnabled = false
                     btnImport.text = "整理失败，再抓一次"
+                    tvResult.text = "整理抓到的词失败：" + (pe ?: "未知原因")
                     return@post
                 }
                 preview = pp
                 renderPreview(pp, "不背单词抓取")
-                btnImport.isEnabled = pp.ok
-                btnImport.text = if (pp.ok) {
-                    "导入到 " + DayUtil.shortLabel(targetDay) + " 的错词本"
-                } else {
-                    "没有可导入的新词"
-                }
+                refreshImportButton(pp)
             }
         }.start()
     }
@@ -508,30 +528,58 @@ class ImportWordsActivity : AppCompatActivity() {
                 busy = false
                 preview = p
                 if (p == null) {
-                    tvResult.text = "解析失败：" + err
+                    tvResult.text = "解析失败：" + (err ?: "未知原因")
+                    chkOverlap.visibility = View.GONE
                     refreshHeader()
                     return@post
                 }
                 act.renderPreview(p, from)
-                btnImport.isEnabled = p.ok
-                if (!p.ok) btnImport.text = "没有可导入的新词"
-                else btnImport.text = "导入到 " + DayUtil.shortLabel(targetDay) + " 的错词本"
+                refreshImportButton(p)
             }
         }.start()
+    }
+
+    /** 按当前预览和「重叠词补全」勾选状态刷新导入按钮文案与可点状态。 */
+    private fun refreshImportButton(p: WordBookImport.Preview?) {
+        if (p == null) {
+            btnImport.isEnabled = false
+            return
+        }
+        val overlap = chkOverlap.isChecked
+        when {
+            p.items.isNotEmpty() -> {
+                btnImport.isEnabled = true
+                btnImport.text = "导入到 " + DayUtil.shortLabel(targetDay) + " 的单词本"
+            }
+            p.dupItems.isNotEmpty() && overlap -> {
+                btnImport.isEnabled = true
+                btnImport.text = "补全已有词音标/释义"
+            }
+            else -> {
+                btnImport.isEnabled = false
+                btnImport.text = "没有可导入的新词"
+            }
+        }
     }
 
     private fun renderPreview(p: WordBookImport.Preview, from: String) {
         val sb = StringBuilder()
         sb.append("来源：").append(from).append(" · ").append(p.format).append("\n")
-        sb.append("有效 ").append(p.lines).append(" 行 → 去重后 ").append(p.items.size + p.dup).append(" 个词\n\n")
+        // 固定四行：识别行数 / 认不出行数 / 本机已有跳过数 / 本次可导入数，不再把 dup 和 invalid 混成一句
+        sb.append("识别行数：").append(p.lines).append(" 行\n")
+        sb.append("认不出：").append(p.invalid).append(" 行（已忽略）\n")
+        sb.append("本机已有跳过：").append(p.dup).append(" 个\n")
+        sb.append("本次可导入：").append(p.items.size).append(" 个新词\n\n")
         if (p.ok) {
             sb.append("✅ 可以导入 ").append(p.items.size).append(" 个新词")
+        } else if (p.dup > 0) {
+            sb.append("⚠️ 这些词已经在单词本里，0 个新词；勾选下面的选项可补全音标/释义。")
         } else {
             sb.append("⚠️ 没有可导入的新词")
         }
-        if (p.dup > 0) sb.append("\n· 错词本里已经有 ").append(p.dup).append(" 个，跳过")
         if (p.repeatInFile > 0) sb.append("\n· 文件内重复 ").append(p.repeatInFile).append(" 个，已合并")
-        if (p.invalid > 0) sb.append("\n· 认不出 ").append(p.invalid).append(" 行，已忽略")
+        chkOverlap.visibility = if (p.dup > 0) View.VISIBLE else View.GONE
+
         tvResult.text = sb.toString()
 
         if (p.sample.isEmpty()) {
@@ -551,58 +599,81 @@ class ImportWordsActivity : AppCompatActivity() {
 
     private fun doImport() {
         val p = preview ?: return
-        if (!p.ok || busy) return
+        val overlap = chkOverlap.isChecked
+        val chosen = ArrayList<WordBookImport.Item>(p.items)
+        if (overlap) chosen.addAll(p.dupItems)
+        if (chosen.isEmpty() || busy) return
         val act = this
         busy = true
         btnImport.isEnabled = false
         btnImport.text = "写入中…"
         val day = targetDay
-        val items = p.items
 
         Thread {
-            var added = 0
+            var res: WordStore.BatchResult? = null
             var err: String? = null
             try {
-                val recs = ArrayList<WordStore.Rec>(items.size)
-                for (it in items) recs.add(WordStore.Rec(it.word, "导入", 0L, it.phonetic, it.meaning))
-                added = WordStore.addBatch(recs, day, "导入")
-                if (added > 0) Prefs.setLastImport(act, day, items.map { it.word })
+                val recs = ArrayList<WordStore.Rec>(chosen.size)
+                for (it in chosen) recs.add(WordStore.Rec(it.word, "导入", 0L, it.phonetic, it.meaning))
+                res = WordStore.addBatchWithResult(recs, day, "导入", overlap)
+                if (res.addedWords.isNotEmpty()) Prefs.setLastImport(act, day, res.addedWords)
             } catch (e: Exception) {
                 err = e.message ?: e.toString()
+                LogStore.add("REC", "导入失败：" + err)
             }
             main.post {
                 busy = false
                 refreshHeader()
+
                 if (err != null) {
                     tvResult.text = "写入失败：" + err + "\n\n文件没动，可以再点一次导入。"
                     btnImport.isEnabled = true
+                    refreshImportButton(p)
                     return@post
                 }
-                preview = null
-                btnImport.isEnabled = false
-                btnImport.text = "已导入，可再选一个文件"
+
+                val r = res
+                if (r == null) {
+                    tvResult.text = "写入失败：未知原因"
+                    btnImport.isEnabled = true
+                    return@post
+                }
 
                 val sb = StringBuilder()
-                sb.append("已把 ").append(added).append(" 个词写进 ").append(day).append(" 的错词本。\n")
-                sb.append("回到首页就能看到，也能直接拿去生成例句/短文。")
-                val p2 = p
+                if (r.added > 0) {
+                    sb.append("已把 ").append(r.added).append(" 个新词写进单词本（").append(day).append("）。\n")
+                }
+                if (r.updatedExisting > 0) {
+                    sb.append("已补全 ").append(r.updatedExisting).append(" 个已有词的音标/释义。\n")
+                }
+                if (r.added == 0 && r.updatedExisting == 0) {
+                    sb.append(r.failure.ifBlank { "全部已在单词本里，0 个新词" })
+                } else {
+                    sb.append("回到首页就能看到，也能直接拿去生成例句/短文。")
+                }
                 val skipped = StringBuilder()
-                if (p2.dup > 0) skipped.append("已有 ").append(p2.dup).append(" 个")
-                if (p2.repeatInFile > 0) {
+                if (r.skippedExisting > 0) skipped.append("已有 ").append(r.skippedExisting).append(" 个")
+                if (p.repeatInFile > 0) {
                     if (skipped.isNotEmpty()) skipped.append("、")
-                    skipped.append("文件内重复 ").append(p2.repeatInFile).append(" 个")
+                    skipped.append("文件内重复 ").append(p.repeatInFile).append(" 个")
                 }
                 if (skipped.isNotEmpty()) sb.append("\n跳过：").append(skipped)
-                if (p2.invalid > 0) sb.append("\n忽略：").append(p2.invalid).append(" 行认不出")
+                if (p.invalid > 0) sb.append("\n忽略：").append(p.invalid).append(" 行认不出")
 
                 tvResult.text = sb.toString()
                 tvSample.text = ""
+                preview = null
+                chkOverlap.visibility = View.GONE
+                btnImport.isEnabled = false
+                btnImport.text = "已导入，可再选一个文件"
 
                 AlertDialog.Builder(act)
-                    .setTitle("导入完成")
+                    .setTitle(if (r.added > 0) "导入完成" else "导入结果")
                     .setMessage(sb.toString())
                     .setPositiveButton("好", null)
-                    .setNeutralButton("撤销这次导入") { _, _ -> act.undo(day) }
+                    .setNeutralButton(if (r.addedWords.isNotEmpty()) "撤销这次导入" else "关闭") { _, _ ->
+                        if (r.addedWords.isNotEmpty()) act.undo(day)
+                    }
                     .show()
             }
         }.start()
@@ -672,8 +743,7 @@ class ImportWordsActivity : AppCompatActivity() {
             { _, y, m, d ->
                 targetDay = String.format(Locale.getDefault(), "%04d-%02d-%02d", y, m + 1, d)
                 refreshHeader()
-                val p = preview
-                if (p != null && p.ok) btnImport.text = "导入到 " + DayUtil.shortLabel(targetDay) + " 的错词本"
+                refreshImportButton(preview)
             },
             cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)
         ).show()
@@ -706,7 +776,7 @@ class ImportWordsActivity : AppCompatActivity() {
             "⑤ JSON 数组\n" +
             "[{\"word\":\"diligent\",\"meaning\":\"adj. 勤奋的\",\"phonetic\":\"ˈdɪlɪdʒənt\"}]\n" +
             "也认 [\"diligent\",\"dutiful\"] 和 {\"diligent\":\"勤奋的\"}\n\n" +
-            "规则：# 或 // 开头的行当注释跳过；1. 2) - • 这类序号会自动去掉；音标用 [ ] 或 / / 包住会被单独取出来；同一个词只留一条，错词本里已存在的会跳过。"
+            "规则：# 或 // 开头的行当注释跳过；1. 2) - • 这类序号会自动去掉；音标用 [ ] 或 / / 包住会被单独取出来；同一个词只留一条，单词本里已存在的会跳过。"
         AlertDialog.Builder(this)
             .setTitle("支持的格式")
             .setMessage(msg)
