@@ -26,7 +26,11 @@ object LogStore {
         lastAt = now
         buf.add(fmt.format(Date(now)) + " [" + tag + "] " + msg)
         while (buf.size > MAX) buf.removeAt(0)
-        Log.i("Cuoci", "[" + tag + "] " + msg)
+        try {
+            Log.i("Cuoci", "[" + tag + "] " + msg)
+        } catch (e: Exception) {
+            // 单测环境下 android.util.Log 是桩，忽略即可
+        }
     }
 
     @Synchronized
