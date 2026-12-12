@@ -27,6 +27,9 @@ class CuociAccessibilityService : AccessibilityService() {
     companion object {
         const val TARGET_PKG = "cn.com.langeasy.LangEasyLexis"
 
+        /** 纯英文单词（允许撇号/连字符），用于兜底收词和窗口打分 */
+        private val WORD_RE = Regex("^[A-Za-z][A-Za-z'\\-]{1,30}$")
+
         @Volatile
         var instance: CuociAccessibilityService? = null
             private set
@@ -490,9 +493,10 @@ class CuociAccessibilityService : AccessibilityService() {
                     return
                 }
 
-                var root = rootInActiveWindow
-                if (root == null || root.packageName?.toString() != TARGET_PKG) {
-                    if (root != null) root.recycle()
+                // 活动窗口可能是弹窗/菜单（如「批量编辑」），rootInActiveWindow 只给这层；
+                // 必须枚举所有目标窗口，按单词节点打分选出真正的词书列表根节点。
+                var root = pickTargetRoot()
+                if (root == null) {
                     if (harvestIdleNotTarget == 0L) harvestIdleNotTarget = System.currentTimeMillis()
                     // 用户还在切 App：等最多 5 分钟
                     if (System.currentTimeMillis() - harvestIdleNotTarget > 5 * 60 * 1000L) {
@@ -553,17 +557,9 @@ class CuociAccessibilityService : AccessibilityService() {
     private fun finishHarvest(reason: String) {
         harvesting = false
         stopHarvestRunnable()
-        // 一个词都没抓到：把界面控件树转储到日志，便于回头看单词挂在哪个控件 / 有没有 text
+        // 一个词都没抓到：把所有目标窗口的控件树转储到日志，便于回头看单词挂在哪个控件 / 有没有 text
         if (WordHarvest.count() == 0) {
-            try {
-                val r = rootInActiveWindow
-                if (r != null) {
-                    walk(r, 0, intArrayOf(0))
-                    r.recycle()
-                }
-            } catch (e: Exception) {
-                LogStore.add("HARVEST", "控件树转储失败：" + e.message)
-            }
+            dumpAllTargetWindows()
         }
         WordHarvest.stop(reason)
         try {
@@ -602,7 +598,7 @@ class CuociAccessibilityService : AccessibilityService() {
             return
         }
         // 兜底：单词行里 text 只挂了英文、释义在兄弟节点时，也先把词收下
-        if (line.matches(Regex("^[A-Za-z][A-Za-z'\\-]{1,30}$"))) {
+        if (line.matches(WORD_RE)) {
             WordHarvest.add(line, "", "")
         }
     }
@@ -677,6 +673,106 @@ class CuociAccessibilityService : AccessibilityService() {
         } catch (e: Exception) {
             ""
         }
+    }
+
+    /**
+     * 枚举活动窗口 + 所有目标应用窗口，按单词节点数打分，返回最可能是词书列表的根节点。
+     * 弹窗/菜单窗口通常只有一两个节点，打分会被列表窗口压过。返回的 root 由调用方 recycle。
+     */
+    private fun pickTargetRoot(): AccessibilityNodeInfo? {
+        var best: AccessibilityNodeInfo? = null
+        var bestScore = -1
+
+        val active = try { rootInActiveWindow } catch (e: Exception) { null }
+        if (active != null) {
+            if (active.packageName?.toString() == TARGET_PKG) {
+                val s = rootScore(active)
+                if (s > bestScore) {
+                    best = active
+                    bestScore = s
+                } else {
+                    active.recycle()
+                }
+            } else {
+                active.recycle()
+            }
+        }
+
+        try {
+            for (w in windows) {
+                val r = w.root ?: continue
+                if (r.packageName?.toString() != TARGET_PKG) {
+                    r.recycle()
+                    continue
+                }
+                val s = rootScore(r)
+                if (s > bestScore) {
+                    best?.recycle()
+                    best = r
+                    bestScore = s
+                } else {
+                    r.recycle()
+                }
+            }
+        } catch (e: Exception) {
+            LogStore.add("HARVEST", "枚举目标窗口失败：" + e.message)
+        }
+        return best
+    }
+
+    /** 轻量打分：tv_word 节点 +10，纯英文词节点 +2/+1，最多扫 300 个节点。 */
+    private fun rootScore(root: AccessibilityNodeInfo): Int {
+        var score = 0
+        var counter = 0
+        fun walk(n: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 20 || counter > 300) return
+            counter++
+            val t = n.text?.toString()?.trim() ?: ""
+            val d = n.contentDescription?.toString()?.trim() ?: ""
+            if (n.viewIdResourceName?.endsWith("/tv_word") == true) score += 10
+            if (t.matches(WORD_RE)) score += 2
+            if (d.matches(WORD_RE)) score += 1
+            for (i in 0 until n.childCount) {
+                val c = n.getChild(i) ?: continue
+                walk(c, depth + 1)
+                c.recycle()
+            }
+        }
+        walk(root, 0)
+        return score
+    }
+
+    /** 0 词转储：活动窗口 + 每个目标窗口各走一遍，标记窗口序号，避免只看到弹窗那层。 */
+    private fun dumpAllTargetWindows() {
+        val seen = HashSet<AccessibilityNodeInfo>()
+        val active = try { rootInActiveWindow } catch (e: Exception) { null }
+        var index = 0
+        if (active != null) {
+            if (active.packageName?.toString() == TARGET_PKG) {
+                LogStore.add("TREE", "===== 窗口#${index}（活动窗口）=====")
+                walk(active, 0, intArrayOf(0))
+                seen.add(active)
+                index++
+            } else {
+                active.recycle()
+            }
+        }
+        try {
+            for (w in windows) {
+                val r = w.root ?: continue
+                if (r.packageName?.toString() != TARGET_PKG || seen.contains(r)) {
+                    r.recycle()
+                    continue
+                }
+                LogStore.add("TREE", "===== 窗口#${index} =====")
+                walk(r, 0, intArrayOf(0))
+                seen.add(r)
+                index++
+            }
+        } catch (e: Exception) {
+            LogStore.add("HARVEST", "窗口树转储失败：" + e.message)
+        }
+        for (r in seen) r.recycle()
     }
 
     private fun sameWord(a: String, b: String): Boolean {
