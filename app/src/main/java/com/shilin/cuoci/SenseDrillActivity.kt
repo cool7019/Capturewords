@@ -70,6 +70,7 @@ class SenseDrillActivity : AppCompatActivity() {
         SkinManager.apply(this, true)
         super.onCreate(savedInstanceState)
         WordStore.init(this)
+        SenseRecord.init(this)
         title = "语境辨义"
 
         scroll = ScrollView(this)
@@ -90,7 +91,7 @@ class SenseDrillActivity : AppCompatActivity() {
         bar.orientation = LinearLayout.HORIZONTAL
         bar.setPadding(dp(16), dp(10), dp(16), dp(2))
 
-        barDict = chip("单词本 (${WordStore.dictCount()})")
+        barDict = chip(poolLabel(true))
         barDict.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         barDict.setOnClickListener {
             if (poolDict) return@setOnClickListener
@@ -99,7 +100,7 @@ class SenseDrillActivity : AppCompatActivity() {
             load(force = false)
         }
 
-        barWrong = chip("错词本 (${WordStore.wrongCount()})")
+        barWrong = chip(poolLabel(false))
         val lp2 = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         lp2.leftMargin = dp(8)
         barWrong.layoutParams = lp2
@@ -110,8 +111,17 @@ class SenseDrillActivity : AppCompatActivity() {
             load(force = false)
         }
 
+        val btnHist = chip("记录")
+        val lp3 = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp3.leftMargin = dp(8)
+        btnHist.layoutParams = lp3
+        btnHist.setOnClickListener {
+            startActivity(Intent(this, SenseHistoryActivity::class.java))
+        }
+
         bar.addView(barDict)
         bar.addView(barWrong)
+        bar.addView(btnHist)
         root.addView(bar)
 
         val hint = note("每次都是现场出的新题，不存盘；退出就作废。")
@@ -132,6 +142,16 @@ class SenseDrillActivity : AppCompatActivity() {
     private fun paintBar() {
         styleChip(barDict, poolDict)
         styleChip(barWrong, !poolDict)
+        barDict.text = poolLabel(true)
+        barWrong.text = poolLabel(false)
+    }
+
+    /** 「单词本 (剩 12/80)」：斜杠后面是这个池的总数，前面是还没练过的 */
+    private fun poolLabel(dict: Boolean): String {
+        val src = if (dict) WordStore.dictWords() else WordStore.wrongWords()
+        val done = SenseRecord.doneWords()
+        val left = src.count { !done.contains(it.lowercase(java.util.Locale.getDefault())) }
+        return (if (dict) "单词本" else "错词本") + " (剩 " + left + "/" + src.size + ")"
     }
 
     private fun styleChip(b: MaterialButton, on: Boolean) {
@@ -164,19 +184,31 @@ class SenseDrillActivity : AppCompatActivity() {
      */
     private fun pickWords(): List<String> {
         val src = if (poolDict) WordStore.dictWords() else WordStore.wrongWords()
+        val done = SenseRecord.doneWords()          // v3.8：练过的词不再出
         val out = ArrayList<String>(MAX_WORDS)
         for (w in src) {
             if (out.size >= MAX_WORDS) break
-            if (w.isNotBlank()) out.add(w)
+            if (w.isBlank()) continue
+            if (done.contains(w.lowercase(java.util.Locale.getDefault()))) continue
+            out.add(w)
         }
         return out
+    }
+
+    /** 这个池还剩多少没练过的词 */
+    private fun leftInPool(): Int {
+        val src = if (poolDict) WordStore.dictWords() else WordStore.wrongWords()
+        val done = SenseRecord.doneWords()
+        return src.count { !done.contains(it.lowercase(java.util.Locale.getDefault())) }
     }
 
     private fun load(force: Boolean) {
         if (loading) return
         val words = pickWords()
         if (words.isEmpty()) {
-            renderEmpty()
+            // 池里还有词、但都被练过了 → 提示重置，而不是「单词本是空的」
+            val poolSize = if (poolDict) WordStore.dictCount() else WordStore.wrongCount()
+            if (poolSize > 0) renderAllDone(poolSize) else renderEmpty()
             return
         }
         if (!Ai.available(this)) {
@@ -241,6 +273,27 @@ class SenseDrillActivity : AppCompatActivity() {
         }
         content.addView(primary("去导入单词本") {
             startActivity(Intent(this, ImportWordsActivity::class.java))
+        })
+    }
+
+    /** 池里有词但都练过了：给出「重练」和「看记录」的出口，而不是卡在空页面 */
+    private fun renderAllDone(poolSize: Int) {
+        content.removeAllViews()
+        val pool = if (poolDict) "单词本" else "错词本"
+        content.addView(tv("$pool 里的词都练过了", 18f, SkinManager.textMain(this), bold = true))
+        content.addView(
+            note(
+                "共 $poolSize 个词，每个都出过题了，所以这一批不再重复。" +
+                    "想再练一遍就把这个池的练习记录清掉（不影响错词本、单词本本身）。"
+            )
+        )
+        content.addView(primary("重新练这 $poolSize 个词") {
+            SenseRecord.clearPool(pool)
+            paintBar()
+            load(force = true)
+        })
+        content.addView(outline("查看答题记录（" + SenseRecord.size() + " 题）") {
+            startActivity(Intent(this, SenseHistoryActivity::class.java))
         })
     }
 
@@ -356,6 +409,20 @@ class SenseDrillActivity : AppCompatActivity() {
         val ok = i == q.answer
         if (ok) correctCount++ else wrongItems.add(q.item)
 
+        // v3.8：每题落一条记录（词、对错、选了什么、正确答案、语境），用于「做过的不重复」和「答题记录」
+        try {
+            SenseRecord.add(
+                word = q.item.word,
+                ok = ok,
+                picked = q.options.getOrElse(i) { "" },
+                right = q.options.getOrElse(q.answer) { "" },
+                ctx = q.item.ctx,
+                pool = if (poolDict) "单词本" else "错词本"
+            )
+        } catch (e: Exception) {
+            LogStore.add("STORE", "答题记录写入失败：" + e.message)
+        }
+
         val letters = arrayOf("A", "B", "C", "D")
         for ((k, b) in optionButtons.withIndex()) {
             b.isEnabled = false
@@ -449,6 +516,9 @@ class SenseDrillActivity : AppCompatActivity() {
 
         content.addView(primary("再练一批（AI 重新出题）") {
             load(force = true)
+        })
+        content.addView(outline("查看答题记录（共 " + SenseRecord.size() + " 题）") {
+            startActivity(Intent(this, SenseHistoryActivity::class.java))
         })
         if (wrongItems.isNotEmpty()) {
             content.addView(outline("把这 ${wrongItems.size} 个词记进错词本") {
@@ -570,6 +640,12 @@ class SenseDrillActivity : AppCompatActivity() {
         b.layoutParams = lp
         b.setOnClickListener { onClick() }
         return b
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 从记录页回来（可能清了记录）→ 剩余数要重算
+        if (::barDict.isInitialized) paintBar()
     }
 
     override fun onDestroy() {

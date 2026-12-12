@@ -46,6 +46,13 @@
             android:theme="@style/Theme.CaptureWords.Sub" />
 
         <activity
+            android:name=".SenseHistoryActivity"
+            android:exported="false"
+            android:label="答题记录"
+            android:parentActivityName=".SenseDrillActivity"
+            android:theme="@style/Theme.CaptureWords.Sub" />
+
+        <activity
             android:name=".ClearTempActivity"
             android:exported="false"
             android:label="清理临时数据"

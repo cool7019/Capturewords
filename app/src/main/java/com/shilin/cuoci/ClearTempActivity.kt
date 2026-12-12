@@ -128,6 +128,7 @@ class ClearTempActivity : AppCompatActivity() {
                 addLine("错词本 + 单词本：" + WordStore.wrongCount() + " 错词 / " + WordStore.dictCount() + " 单词本词")
                 addLine("Leitner 复习进度、学习时长、辨义累计战绩（X 题 / 对 Y 题）：" +
                     Prefs.senseTotal(this) + " / " + Prefs.senseCorrect(this))
+                addLine("辨义答题记录：" + SenseRecord.size() + " 题（在辨义页「记录」里管理，可留最近 30 天或清空）")
                 addLine("这些是你自己攒出来的东西，不在临时数据范围里。")
                 addLine("提示：清过的项，下次启动不会自己从云端冒回来；但如果你之后又生成了新内容，上传前会把云端旧内容并回来（防止小文件覆盖云端大全集）。想彻底不要，去「同步详情」把云端对应文件删掉。")
             }
