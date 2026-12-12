@@ -297,6 +297,13 @@
                 android:text="同步详情" />
         </LinearLayout>
 
+        <Button
+            android:id="@+id/btnClearTemp"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="清理临时数据 / 从云端拉回" />
+
         <TextView
             android:id="@+id/tvCloudState"
             android:layout_width="match_parent"

@@ -42,6 +42,11 @@ class SenseDrillActivity : AppCompatActivity() {
     private lateinit var content: LinearLayout
     private lateinit var scroll: ScrollView
 
+    /** 出题词源（v3.7）：默认单词本，可切错词本 */
+    private var poolDict = true
+    private lateinit var barDict: MaterialButton
+    private lateinit var barWrong: MaterialButton
+
     private var qs = ArrayList<Q>()
     private var idx = 0
     private var correctCount = 0
@@ -76,27 +81,95 @@ class SenseDrillActivity : AppCompatActivity() {
             content,
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         )
-        setContentView(scroll)
+
+        // 顶部词源切换：单词本 / 错词本（v3.7）
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+
+        val bar = LinearLayout(this)
+        bar.orientation = LinearLayout.HORIZONTAL
+        bar.setPadding(dp(16), dp(10), dp(16), dp(2))
+
+        barDict = chip("单词本 (${WordStore.dictCount()})")
+        barDict.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        barDict.setOnClickListener {
+            if (poolDict) return@setOnClickListener
+            poolDict = true
+            paintBar()
+            load(force = false)
+        }
+
+        barWrong = chip("错词本 (${WordStore.wrongCount()})")
+        val lp2 = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        lp2.leftMargin = dp(8)
+        barWrong.layoutParams = lp2
+        barWrong.setOnClickListener {
+            if (!poolDict) return@setOnClickListener
+            poolDict = false
+            paintBar()
+            load(force = false)
+        }
+
+        bar.addView(barDict)
+        bar.addView(barWrong)
+        root.addView(bar)
+
+        val hint = note("每次都是现场出的新题，不存盘；退出就作废。")
+        hint.setPadding(dp(16), 0, dp(16), 0)
+        root.addView(hint)
+
+        root.addView(
+            scroll,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+        setContentView(root)
+        paintBar()
 
         load(force = false)
     }
 
+    /** 选中态：选中的用实心，另一个用描边 */
+    private fun paintBar() {
+        styleChip(barDict, poolDict)
+        styleChip(barWrong, !poolDict)
+    }
+
+    private fun styleChip(b: MaterialButton, on: Boolean) {
+        b.backgroundTintList = ColorStateList.valueOf(if (on) SkinManager.brand(this) else SkinManager.cardSolid(this))
+        b.setTextColor(if (on) SkinManager.colorOnBrand(this) else SkinManager.brand(this))
+        b.strokeWidth = if (on) 0 else dp(1)
+        b.strokeColor = ColorStateList.valueOf(SkinManager.brand(this))
+    }
+
+    private fun chip(label: String): MaterialButton {
+        val b = MaterialButton(this)
+        b.text = label
+        b.textSize = 13f
+        b.isAllCaps = false
+        b.insetTop = 0
+        b.insetBottom = 0
+        b.cornerRadius = dp(14)
+        b.minHeight = 0
+        b.setPadding(dp(6), dp(8), dp(6), dp(8))
+        return b
+    }
+
     // ---------------- 数据 ----------------
 
-    /** 今天错词优先；不够 3 个就拿最近 7 天补齐。最多 8 题，一次练完不累。 */
+    /**
+     * 出题词源（v3.7）：单词本优先，可切错词本。
+     * 单词本 = 导入 / 抓词书进来的词；错词本 = 答错、收藏、手动添加的词。两池按 reason 区分，互不混淆。
+     * 池里词不够 3 个就补另一池的量？不补——用户就是想练「自己要背的那本」，
+     * 混进错词反而分不清是在练词书还是在罚错。
+     */
     private fun pickWords(): List<String> {
-        val out = LinkedHashSet<String>()
-        for (r in WordStore.today()) if (r.word.isNotBlank()) out.add(r.word)
-        if (out.size < 3) {
-            for (d in WordStore.days().take(7)) {
-                if (out.size >= MAX_WORDS) break
-                for (r in WordStore.of(d)) {
-                    if (out.size >= MAX_WORDS) break
-                    if (r.word.isNotBlank()) out.add(r.word)
-                }
-            }
+        val src = if (poolDict) WordStore.dictWords() else WordStore.wrongWords()
+        val out = ArrayList<String>(MAX_WORDS)
+        for (w in src) {
+            if (out.size >= MAX_WORDS) break
+            if (w.isNotBlank()) out.add(w)
         }
-        return out.toList().take(MAX_WORDS)
+        return out
     }
 
     private fun load(force: Boolean) {
@@ -111,14 +184,7 @@ class SenseDrillActivity : AppCompatActivity() {
             return
         }
 
-        if (!force) {
-            val cached = SenseGen.fromJson(Prefs.senseCache(this, WordStore.todayKey()))
-            if (cached.size >= 3) {
-                startQuiz(cached.take(MAX_WORDS))
-                return
-            }
-        }
-
+        // v3.7：不再读写 Prefs.senseCache —— 题目只活在一次练习里，「按次」出题。
         loading = true
         renderLoading(words.size)
         Thread {
@@ -139,7 +205,6 @@ class SenseDrillActivity : AppCompatActivity() {
                     renderError(e2 ?: "生成失败")
                     return@post
                 }
-                Prefs.setSenseCache(this, WordStore.todayKey(), SenseGen.toJson(got))
                 startQuiz(got)
             }
         }.start()
@@ -158,7 +223,7 @@ class SenseDrillActivity : AppCompatActivity() {
 
     private fun renderLoading(n: Int) {
         content.removeAllViews()
-        content.addView(tv("正在给 $n 个错词造语境…", 16f, SkinManager.textMain(this)))
+        content.addView(tv("正在给 $n 个" + (if (poolDict) "单词本里的词" else "错词") + "造语境…", 16f, SkinManager.textMain(this)))
         content.addView(note("每道题都会写一段英文，再从这个词的多个义项里出 4 个选项。"))
         tvLoading = tv("AI 正在出题… 0 / 1 批", 13f, SkinManager.brand(this))
         tvLoading!!.setPadding(0, dp(14), 0, 0)
@@ -167,8 +232,13 @@ class SenseDrillActivity : AppCompatActivity() {
 
     private fun renderEmpty() {
         content.removeAllViews()
-        content.addView(tv("错词本还是空的", 18f, SkinManager.textMain(this), bold = true))
-        content.addView(note("先在不背单词里划几个词（无障碍抓词），或者在首页手动添加 / 导入单词本，这里就能拿它们出题。"))
+        if (poolDict) {
+            content.addView(tv("单词本还是空的", 18f, SkinManager.textMain(this), bold = true))
+            content.addView(note("先导入一份单词本（不背单词的词书也能直接导），或者在不背单词里划词抓进来。这里会拿单词本里的词出阅读题。"))
+        } else {
+            content.addView(tv("错词本还是空的", 18f, SkinManager.textMain(this), bold = true))
+            content.addView(note("错词本只收你真答错、收藏、手动加的词，和导入的单词本是分开的。先去背几个词再从这边练。"))
+        }
         content.addView(primary("去导入单词本") {
             startActivity(Intent(this, ImportWordsActivity::class.java))
         })

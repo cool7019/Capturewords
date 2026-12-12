@@ -120,9 +120,32 @@ object CloudStore {
                 Prefs.setCloudDirty(ctx, name, false)
                 continue
             }
+
+            // v3.7：本地被清理过又生成了新内容 —— 上传前先把云端那份并回本地，
+            // 否则本地只剩几条的新文件会把云端的完整数据顶掉，清理就成了真删。
+            if (Prefs.cloudCleared(ctx, name)) {
+                val remote = try {
+                    download(ctx, name)
+                } catch (e: Exception) {
+                    // 拿不到云端就不传，保留脏标记下次再来，宁可晚传也不覆盖
+                    Prefs.setCloudLastError(ctx, name + "：清理后合并云端失败 " + (e.message ?: ""))
+                    LogStore.add("CLOUD", "跳过上传 " + name + "（合并云端失败，避免覆盖）")
+                    continue
+                }
+                if (remote != null) {
+                    try {
+                        mergers[name]?.invoke(remote)
+                    } catch (e: Exception) {
+                        Prefs.setCloudLastError(ctx, name + "：云端内容解析失败 " + (e.message ?: ""))
+                        continue
+                    }
+                }
+            }
+
             try {
                 upload(ctx, name, f.readBytes())
                 Prefs.setCloudDirty(ctx, name, false)
+                Prefs.setCloudCleared(ctx, name, false)
                 Prefs.setCloudLastSync(ctx, System.currentTimeMillis())
                 Prefs.setCloudLastError(ctx, "")
                 LogStore.add("CLOUD", "已上传 " + name + " （" + f.length() + " 字节）")
@@ -133,6 +156,13 @@ object CloudStore {
                 // 不 break：一个文件失败不影响其它文件重试
             }
         }
+    }
+
+    /** 清理临时数据时调用：本地这份已经主动删了，标成「清过」，等用户自己要回来再拉。 */
+    fun markCleared(c: Context, name: String) {
+        val ctx = c.applicationContext
+        Prefs.setCloudDirty(ctx, name, false)
+        Prefs.setCloudCleared(ctx, name, true)
     }
 
     /**
@@ -150,7 +180,7 @@ object CloudStore {
             val report = StringBuilder()
             if (doPull) {
                 try {
-                    report.append(pullAll(ctx))
+                    report.append(pullAll(ctx, true))
                 } catch (e: Exception) {
                     report.append("拉取失败：").append(e.message ?: "未知错误").append('\n')
                 }
@@ -177,7 +207,7 @@ object CloudStore {
             }
             if (stale) {
                 try {
-                    pullAll(ctx)
+                    pullAll(ctx, false)
                 } catch (e: Exception) {
                     Prefs.setCloudLastError(ctx, "启动拉取失败：" + (e.message ?: ""))
                 }
@@ -189,12 +219,17 @@ object CloudStore {
 
     // ==================== 拉取合并 ====================
 
-    private fun pullAll(ctx: Context): String {
+    private fun pullAll(ctx: Context, includeCleared: Boolean): String {
         pulling = true
         val sb = StringBuilder()
         var totalAdded = 0
         try {
             for (name in FILES) {
+                // 清过的项：自动同步时不拉回来（不然清了等于没清），用户主动点才恢复
+                if (!includeCleared && Prefs.cloudCleared(ctx, name)) {
+                    sb.append(name).append("：本地已清理，跳过（需要时手动从云端拉回）\n")
+                    continue
+                }
                 val bytes = try {
                     download(ctx, name)
                 } catch (e: Exception) {
@@ -217,6 +252,7 @@ object CloudStore {
                     continue
                 }
                 totalAdded += added
+                Prefs.setCloudCleared(ctx, name, false)
                 sb.append(name).append("：新增 ").append(added).append(" 条\n")
             }
             Prefs.setCloudLastPull(ctx, System.currentTimeMillis())
@@ -336,6 +372,35 @@ object CloudStore {
         } finally {
             conn.disconnect()
         }
+    }
+
+    /**
+     * 清理临时数据前调用（v3.7）：把本地还没传上去的内容先推一遍，**在调用线程同步跑**。
+     * 顺序必须是「先确认云端有 → 再删本地」，否则断网时清理就等于真丢数据。
+     */
+    fun pushBlocking(c: Context): String {
+        val ctx = c.applicationContext
+        appCtx = ctx
+        if (!configured(ctx)) return "云端没配置，全部只在本机，清理后无法恢复"
+        val before = pendingCount(ctx)
+        if (before == 0) return "云端已是最新，可以安全清理"
+        flush(ctx)
+        val after = pendingCount(ctx)
+        return if (after == 0) "已把 " + before + " 类内容补传到云端" else "还有 " + after + " 类没传上去：" + lastError(ctx)
+    }
+
+    /** 清理页「从云端拉回」（v3.7）：把云端三类内容合并回本地，在调用线程同步跑。 */
+    fun pullBlocking(c: Context): String {
+        val ctx = c.applicationContext
+        appCtx = ctx
+        if (!configured(ctx)) return "还没配置云存储：先在设置里填服务器地址和 API Key"
+        val report = try {
+            pullAll(ctx, true)
+        } catch (e: Exception) {
+            return "拉取失败：" + (e.message ?: "未知错误")
+        }
+        flush(ctx)
+        return report
     }
 
     /** 设置页「测试连接」：能拿到容量统计就算通 */

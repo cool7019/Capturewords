@@ -165,6 +165,19 @@ object ReportGen {
 
     private fun file(): File? = ctx?.let { File(it.filesDir, "reports.json") }
 
+    /** 临时数据清理（v3.7）：清内存 + 删本地文件。 */
+    fun clearAll() {
+        val n = data.size
+        data.clear()
+        try {
+            file()?.delete()
+        } catch (e: Exception) {
+        }
+        LogStore.add("STORE", "清理临时数据：学习周报 " + n + " 份")
+    }
+
+    fun size(): Int = data.size
+
     private fun persist() {
         try {
             val f = file() ?: return

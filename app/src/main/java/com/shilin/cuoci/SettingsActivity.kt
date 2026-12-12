@@ -370,6 +370,11 @@ class SettingsActivity : AppCompatActivity() {
             startActivity(Intent(this, CloudSyncActivity::class.java))
         }
 
+        findViewById<Button>(R.id.btnClearTemp).setOnClickListener {
+            saveCloud(showToast = false)
+            startActivity(Intent(this, ClearTempActivity::class.java))
+        }
+
         renderCloud()
     }
 

@@ -247,7 +247,7 @@ class HomeFragment : Fragment() {
         // 累计 / 去重 / 高频（WordStore 内部有缓存，每秒刷新也不会重算）
         tvStatTotal?.text = "" + WordStore.totalRecords()
         tvStatUnique?.text = "" + WordStore.uniqueCount()
-        tvStatHigh?.text = "" + WordStore.highFrequency().size
+        tvStatHigh?.text = "" + WordStore.dictCount()   // v3.7：第三格改成单词本数量，和历史错词数分开
 
         tvPetEmoji?.text = PetStore.emoji()
         tvPetName?.text = PetStore.displayName() + " · Lv." + PetStore.level()

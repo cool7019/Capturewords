@@ -25,7 +25,7 @@ import java.util.Locale
  */
 object Speaker {
 
-    private const val VOICE_DIR = "voice"
+    const val VOICE_DIR = "voice"
     private const val TAG = "cuoci"
 
     private var appCtx: Context? = null

@@ -46,6 +46,13 @@
             android:theme="@style/Theme.CaptureWords.Sub" />
 
         <activity
+            android:name=".ClearTempActivity"
+            android:exported="false"
+            android:label="清理临时数据"
+            android:parentActivityName=".SettingsActivity"
+            android:theme="@style/Theme.CaptureWords.Sub" />
+
+        <activity
             android:name=".ImportWordsActivity"
             android:exported="false"
             android:label="导入单词本"

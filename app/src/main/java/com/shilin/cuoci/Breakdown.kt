@@ -113,6 +113,20 @@ object Breakdown {
 
     private fun file(): File? = ctx?.let { File(it.filesDir, "breakdown.json") }
 
+    /** 临时数据清理（v3.7）：清内存 + 删本地文件，云端保留。 */
+    fun clearAll() {
+        val n = data.size
+        data.clear()
+        try {
+            file()?.delete()
+        } catch (e: Exception) {
+        }
+        ctx?.let { CloudStore.markCleared(it, CloudStore.F_BREAKDOWN) }
+        LogStore.add("STORE", "清理临时数据：拆句 " + n + " 条")
+    }
+
+    fun size(): Int = data.size
+
     private fun persist() {
         try {
             val f = file() ?: return

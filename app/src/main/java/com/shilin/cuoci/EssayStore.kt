@@ -71,6 +71,22 @@ object EssayStore {
         if (changed) persist()
     }
 
+    /** 临时数据清理（v3.7）：清内存 + 删本地文件，云端保留。 */
+    @Synchronized
+    fun clearAll() {
+        val n = data.size
+        data.clear()
+        try {
+            file()?.delete()
+        } catch (e: Exception) {
+        }
+        ctx?.let { CloudStore.markCleared(it, CloudStore.F_ESSAYS) }
+        LogStore.add("STORE", "清理临时数据：短文 " + n + " 篇")
+    }
+
+    @Synchronized
+    fun size(): Int = data.size
+
     private fun key(day: String, level: Int): String = day + "|" + level
 
     private fun file(): File? = ctx?.let { File(it.filesDir, "essays.json") }

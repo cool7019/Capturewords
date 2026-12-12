@@ -72,6 +72,21 @@ object ExamStore {
         persist()
     }
 
+    /** 临时数据清理（v3.7）：连本地文件一起删掉（套题不进云存储，删了就是删了）。 */
+    @Synchronized
+    fun clearAll() {
+        val n = data.size
+        data.clear()
+        try {
+            file()?.delete()
+        } catch (e: Exception) {
+        }
+        LogStore.add("STORE", "清理临时数据：套题 " + n + " 套")
+    }
+
+    @Synchronized
+    fun size(): Int = data.size
+
     private fun file(): File? = ctx?.let { File(it.filesDir, "exams.json") }
 
     private fun persist() {

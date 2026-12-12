@@ -164,6 +164,48 @@ object WordStore {
     @Synchronized
     fun uniqueCount(): Int = allStats().size
 
+    // ===== 两个池：单词本 / 错词（v3.7）=====
+    //
+    // v3.4 起，「导入 / 抓词书」进来的词和「答错 / 收藏」的词都写在同一个 records.json 里，
+    // 只是 reason 不同。到 v3.7 用户要求把两者分开看：导入的是他想背的词书，答错的是他真错了的词，
+    // 语境辨义主要该拿单词本出题，而不是拿当天错的那几个。
+    // 数据格式不动（还是一条 Rec），只按 reason 归类，历史数据自动就分好了。
+    const val REASON_IMPORT = "导入"
+
+    fun isDict(r: Rec): Boolean = r.reason.startsWith(REASON_IMPORT)
+
+    /** 单词本池：导入 / 抓词书进来的词，去重、按最近一次时间倒序。 */
+    @Synchronized
+    fun dictWords(): List<String> = wordsOfPool(true)
+
+    /** 错词池：答错、收藏、手动添加、语境辨义补录等。 */
+    @Synchronized
+    fun wrongWords(): List<String> = wordsOfPool(false)
+
+    private fun wordsOfPool(dict: Boolean): List<String> {
+        val last = HashMap<String, Long>()
+        val keep = LinkedHashMap<String, String>()
+        for ((_, list) in data) {
+            for (r in list) {
+                if (isDict(r) != dict) continue
+                val k = r.word.lowercase(Locale.getDefault())
+                val t = r.time
+                val old = last[k]
+                if (old == null || t >= old) {
+                    last[k] = t
+                    keep[k] = r.word.trim()
+                }
+            }
+        }
+        return keep.values.toList()
+    }
+
+    @Synchronized
+    fun dictCount(): Int = wordsOfPool(true).size
+
+    @Synchronized
+    fun wrongCount(): Int = wordsOfPool(false).size
+
     /** 某一天记了几个错词。 */
     @Synchronized
     fun countOf(day: String): Int = data[day]?.size ?: 0

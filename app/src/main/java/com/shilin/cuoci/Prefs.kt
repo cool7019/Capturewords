@@ -253,15 +253,9 @@ object Prefs {
         sp(ctx).edit().putString("cloud_last_err", v).apply()
     }
 
-    // ---------- 语境辨义（v3.6）----------
-    // 当天生成的题目缓存：同一批词当天不重复烧 token
-    fun senseCache(ctx: Context, day: String): String =
-        sp(ctx).getString("sense_" + day, "") ?: ""
-
-    fun setSenseCache(ctx: Context, day: String, json: String) {
-        sp(ctx).edit().putString("sense_" + day, json).apply()
-    }
-
+    // ---------- 语境辨义（v3.6，v3.7 起不落盘）----------
+    // v3.6 曾把当天题目缓存在 sense_<day> 里；v3.7 按用户要求改成「按次」：
+    // 每次练都是一批新题，题目只活在一次练习里，退出即弃，除非用户主动清，不会越攒越多。
     /** 累计题量 X 与答对数 Y（返回 Pair(题量, 答对)） */
     fun senseTotal(ctx: Context): Int = sp(ctx).getInt("sense_total", 0)
 
@@ -272,5 +266,36 @@ object Prefs {
             .putInt("sense_total", senseTotal(ctx) + total)
             .putInt("sense_correct", senseCorrect(ctx) + correct)
             .apply()
+    }
+
+    // ---------- 临时数据（v3.7）----------
+    // 生成类缓存的键前缀：近义词 syn2_、派生词 der_、易混词 confuse_、旧辨义 sense_
+    private val TEMP_PREFIXES = arrayOf("syn2_", "der_", "confuse_", "sense_")
+
+    fun isTempKey(k: String): Boolean = TEMP_PREFIXES.any { k.startsWith(it) }
+
+    /**
+     * 「本地已清理」标记（v3.7）：某项临时数据被用户清掉后置 true。
+     * 作用是两件事：①启动时不再自动把它从云端拉回来（否则清了个寂寞）；
+     * ②之后又生成新内容时，上传前先把云端那份并进本地，避免小文件把云端大全集覆盖掉。
+     * 用户手动点「从云端拉回」后清掉这个标记。
+     */
+    fun cloudCleared(ctx: Context, name: String): Boolean = sp(ctx).getBoolean("cloud_cleared_" + name, false)
+
+    fun setCloudCleared(ctx: Context, name: String, v: Boolean) {
+        sp(ctx).edit().putBoolean("cloud_cleared_" + name, v).apply()
+    }
+
+    fun tempKeyCount(ctx: Context): Int = sp(ctx).all.keys.count { isTempKey(it) }
+
+    /** 清掉所有生成类缓存键，返回清掉的条数 */
+    fun clearTempKeys(ctx: Context): Int {
+        val s = sp(ctx)
+        val toRemove = s.all.keys.filter { isTempKey(it) }
+        if (toRemove.isEmpty()) return 0
+        val e = s.edit()
+        for (k in toRemove) e.remove(k)
+        e.apply()
+        return toRemove.size
     }
 }

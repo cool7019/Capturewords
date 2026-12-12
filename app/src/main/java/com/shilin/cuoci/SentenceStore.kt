@@ -91,6 +91,23 @@ object SentenceStore {
     @Synchronized
     fun size(): Int = data.size
 
+    /**
+     * 临时数据清理（v3.7）：清内存 + 删本地文件。
+     * 云端那份**不动**——以后需要时还能在「清理临时数据」页点「从云端拉回」取回来，
+     * 所以这里同时把脏标记清掉，避免下次启动把空的 sentences.json 推上去覆盖云端的完整数据。
+     */
+    @Synchronized
+    fun clearAll() {
+        val n = data.size
+        data.clear()
+        try {
+            file()?.delete()
+        } catch (e: Exception) {
+        }
+        ctx?.let { CloudStore.markCleared(it, CloudStore.F_SENTENCES) }
+        LogStore.add("STORE", "清理临时数据：例句库 " + n + " 条")
+    }
+
     private fun key(word: String, level: Int): String =
         level.toString() + "|" + word.trim().lowercase()
 

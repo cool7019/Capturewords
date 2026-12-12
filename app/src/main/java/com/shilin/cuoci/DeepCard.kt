@@ -90,6 +90,19 @@ object DeepCard {
 
     private fun file(): File? = ctx?.let { File(it.filesDir, "cards.json") }
 
+    /** 临时数据清理（v3.7）：清内存 + 删本地文件。 */
+    fun clearAll() {
+        val n = data.size
+        data.clear()
+        try {
+            file()?.delete()
+        } catch (e: Exception) {
+        }
+        LogStore.add("STORE", "清理临时数据：精讲卡 " + n + " 张")
+    }
+
+    fun size(): Int = data.size
+
     private fun persist() {
         try {
             val f = file() ?: return
