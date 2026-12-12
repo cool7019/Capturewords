@@ -14,6 +14,8 @@ android {
         versionName "3.9"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        // 只打 ARM 架构（手机都是 ARM），x86/x86_64 原生库不进包，压体积
+        ndk { abiFilters 'armeabi-v7a', 'arm64-v8a' }
     }
 
     signingConfigs {
