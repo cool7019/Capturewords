@@ -249,6 +249,25 @@ object Prefs {
 
     fun cloudLastError(ctx: Context): String = sp(ctx).getString("cloud_last_err", "") ?: ""
 
+    // ---------- 上传失败退避（v3.7.1）----------
+    // 之前只要发现脏文件就立刻重试，服务器连不上时每次开 App 都要白等 8 秒连接超时。
+    // 现在记「上次失败时间 + 连续失败次数」，退避 5 分钟起、翻倍、封顶 30 分钟；
+    // 手动点同步不受限制。
+    fun cloudFailAt(ctx: Context): Long = sp(ctx).getLong("cloud_fail_at", 0L)
+
+    fun cloudFailN(ctx: Context): Int = sp(ctx).getInt("cloud_fail_n", 0)
+
+    fun noteCloudFail(ctx: Context) {
+        sp(ctx).edit()
+            .putLong("cloud_fail_at", System.currentTimeMillis())
+            .putInt("cloud_fail_n", cloudFailN(ctx) + 1)
+            .apply()
+    }
+
+    fun resetCloudFail(ctx: Context) {
+        sp(ctx).edit().putLong("cloud_fail_at", 0L).putInt("cloud_fail_n", 0).apply()
+    }
+
     fun setCloudLastError(ctx: Context, v: String) {
         sp(ctx).edit().putString("cloud_last_err", v).apply()
     }

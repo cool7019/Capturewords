@@ -105,6 +105,8 @@ class CloudSyncActivity : AppCompatActivity() {
             }
             val pending = CloudStore.pendingCount(this)
             report.append(if (pending == 0) "本地改动都已上传\n" else "还有 " + pending + " 个文件待上传\n")
+            val wait = CloudStore.backoffRemain(this)
+            if (wait > 0) report.append("服务器刚连不上，自动重试已暂停 ").append(CloudStore.humanWait(wait)).append("（手动同步不受限）\n")
             main.post {
                 setBusy(false)
                 Toast.makeText(this, report.toString().trim(), Toast.LENGTH_LONG).show()
@@ -114,7 +116,9 @@ class CloudSyncActivity : AppCompatActivity() {
     }
 
     private fun refresh() {
-        tvHead.text = "云存储 · " + if (CloudStore.enabled(this)) "已开启" else "未开启"
+        val wait = CloudStore.backoffRemain(this)
+        tvHead.text = "云存储 · " + (if (CloudStore.enabled(this)) "已开启" else "未开启") +
+            (if (wait > 0) "\n⚠ 上次连接失败，" + CloudStore.humanWait(wait) + "后再自动重试；点「立即同步」可马上试" else "")
         box.removeAllViews()
 
         if (!CloudStore.enabled(this)) {

@@ -57,6 +57,16 @@ class CuociAccessibilityService : AccessibilityService() {
     private var detailHit = 0
     private var correctWord = ""
     private var lastWord = ""
+    private var lastWordAt = 0L
+    private var lastPhonetic = ""
+    private var lastMeaning = ""
+    /** 最近一次读到「这些音标释义属于哪个词」，避免把上一个词的释义安到新词上 */
+    private var infoWord = ""
+    /** v3.7.1 多步收藏：看到「将单词收藏至」弹窗后记住待确认的词 */
+    private var favPendingWord = ""
+    private var favPendingAt = 0L
+    private var favDoneWord = ""
+    private var favDoneAt = 0L
     private var studyStartAt = 0L
     private var lastSeenAt = 0L
     /** 上一次确实收到「不背单词」事件的时间。用于让轮询在别的 App 里彻底空转退出。 */
@@ -102,6 +112,20 @@ class CuociAccessibilityService : AccessibilityService() {
         val txt = event.text?.joinToString(" | ") ?: ""
         if (txt.isNotEmpty()) sb.append("  text=\"").append(cut(txt, 60)).append('"')
         LogStore.add("EVT", sb.toString())
+
+        // v3.7.1：多步收藏（星标 → 选词书弹窗 → 已收藏至 X）
+        // 这三步里活动窗口会被弹窗接管，rootInActiveWindow 常常返回 null，
+        // 原来那套「盯详情页星标状态」的判定根本走不到，所以直接按事件文字判。
+        if (txt.isNotEmpty()) {
+            try {
+                when {
+                    FavRule.isFavDialog(txt) -> onFavDialog(txt)
+                    FavRule.isFavDone(txt) -> onFavDone(txt)
+                }
+            } catch (e: Exception) {
+                LogStore.add("FAV", "多步收藏判定异常 " + e.message)
+            }
+        }
 
         if (type == AccessibilityEvent.TYPE_VIEW_CLICKED) {
             // 收藏按钮常常只有图标、没有文字，contentDescription 里才有「收藏」
@@ -240,6 +264,69 @@ class CuociAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * 「将单词收藏至」弹窗出现：把待确认的词先记下来。
+     * 此时弹窗是活动窗口，从任意窗口里找不背单词那层读 tv_word；读不到再退回上一次轮询的词，
+     * 但要求它是 3 分钟内读到的，免得把十分钟前那个词记成刚收藏的。
+     */
+    private fun onFavDialog(text: String) {
+        val now = System.currentTimeMillis()
+        var w = wordFromAnyWindow()
+        if (w.isEmpty() && now - lastWordAt < 3 * 60 * 1000L) w = lastWord
+        if (w.isEmpty()) {
+            LogStore.add("FAV", "收藏弹窗里没读到单词，这次跳过（弹窗：" + cut(text, 20) + "）")
+            return
+        }
+        favPendingWord = w
+        favPendingAt = now
+        LogStore.add("FAV", "收藏弹窗：待确认 " + w)
+    }
+
+    /**
+     * 「已收藏至 X | 修改」出现：判定收藏成功，记进错词本。
+     * 词优先用弹窗那一步记住的，其次再读一次界面；同一个词的确认条反复刷新只记一次。
+     */
+    private fun onFavDone(text: String) {
+        val now = System.currentTimeMillis()
+        var w = favPendingWord
+        if (w.isEmpty() && now - lastWordAt < 3 * 60 * 1000L) w = lastWord
+        if (w.isEmpty()) w = wordFromAnyWindow()
+        if (w.isEmpty()) return
+
+        if (w == favDoneWord && now - favDoneAt < 60_000L) return
+
+        val folder = FavRule.folderOf(text)
+        // 释义只在这个词自己读到的前提下才带上，避免安错
+        val ph = if (infoWord == w) lastPhonetic else ""
+        val mn = if (infoWord == w) lastMeaning else ""
+        WordStore.add(w, "收藏", ph, mn)
+
+        favDoneWord = w
+        favDoneAt = now
+        favPendingWord = ""
+        favPendingAt = 0L
+        LogStore.add("FAV", "收藏成功 → 记入错词本：" + w + (if (folder.isEmpty()) "" else "  词书=" + folder))
+    }
+
+    /** 从所有窗口里找不背单词那一层，读 tv_word（弹窗盖在上面时 rootInActiveWindow 是空的） */
+    private fun wordFromAnyWindow(): String {
+        try {
+            for (w in windows) {
+                val r = w.root ?: continue
+                try {
+                    if (r.packageName?.toString() != TARGET_PKG) continue
+                    val v = normWord(textOfId(r, "tv_word"))
+                    if (v.isNotEmpty()) return v
+                } finally {
+                    r.recycle()
+                }
+            }
+        } catch (e: Exception) {
+            LogStore.add("FAV", "枚举窗口读词失败 " + e.message)
+        }
+        return ""
+    }
+
     private fun scheduleCheck(delayMs: Long) {
         mainHandler.removeCallbacks(checkRunnable)
         mainHandler.postDelayed(checkRunnable, delayMs)
@@ -292,9 +379,17 @@ class CuociAccessibilityService : AccessibilityService() {
             tickUsage(TARGET_PKG)
             val rawWord = textOfId(root, "tv_word")
             val word = normWord(rawWord)
-            if (word.isNotEmpty()) lastWord = word
+            if (word.isNotEmpty()) {
+                lastWord = word
+                lastWordAt = System.currentTimeMillis()
+            }
             val phonetic = textOfId(root, "prononce_display")
             val meaning = pickMeaning(root)
+            if (word.isNotEmpty()) {
+                infoWord = word
+                lastPhonetic = phonetic
+                lastMeaning = meaning
+            }
 
             // 宠物经验：读「不背单词」顶部的今日进度（如 42/173）
             val learnStatus = textOfId(root, "tv_learn_status")

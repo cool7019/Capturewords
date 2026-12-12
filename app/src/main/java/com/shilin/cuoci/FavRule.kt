@@ -61,6 +61,36 @@ object FavRule {
     fun effectiveSignature(ctl: String, txt: String): String {
         return if (ctl.isNotEmpty()) ctl else txt
     }
+
+    // ===== v3.7.1：多步收藏流程 =====
+    //
+    // 当前版本「不背单词」点星标不是直接收藏，而是弹「将单词收藏至」让你挑词书，
+    // 成功后再出一条「已收藏至 四级备考（陌生单词） | 修改」。
+    // 这中间活动窗口被弹窗接管，getRootInActiveWindow 返回 null，读不到 tv_word 和星标状态，
+    // 所以 v3.5 那套「详情页星标从灭变亮」的判定根本走不到。这里补两个纯文本判据。
+
+    /** 是不是「将单词收藏至 / 收藏到某词书」这类选择弹窗 */
+    fun isFavDialog(s: String): Boolean {
+        if (s.isEmpty()) return false
+        if (s.contains("取消收藏")) return false
+        // 「已收藏至 X | 修改」里也含「收藏至」，但那是完成态，不是选择弹窗
+        if (s.contains("已收藏") || s.contains("收藏成功")) return false
+        val pick = s.contains("收藏至") || s.contains("收藏到") || s.contains("加入词书") || s.contains("收藏夹")
+        return pick
+    }
+
+    /** 是不是「已经收藏成功」的确认条；带「取消」的是反向文案，排除 */
+    fun isFavDone(s: String): Boolean {
+        if (s.isEmpty()) return false
+        if (s.contains("取消")) return false
+        return s.contains("已收藏") || s.contains("收藏成功") || s.contains("已加入")
+    }
+
+    /** 从「已收藏至 四级备考（陌生单词） | 修改」里抠出词书名，纯用来记日志 */
+    fun folderOf(s: String): String {
+        val m = Regex("已收藏至\\s*([^|｜]+)").find(s) ?: return ""
+        return m.groupValues.getOrNull(1)?.trim() ?: ""
+    }
 }
 
 /**

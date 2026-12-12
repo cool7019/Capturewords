@@ -104,11 +104,38 @@ object CloudStore {
             synchronized(lock2) { scheduled = false }
             val ctx = appCtx ?: return@execute
             if (!configured(ctx)) return@execute
+            val wait = backoffRemain(ctx)
+            if (wait > 0) {
+                // 服务器刚失败过，别每 800ms 撞一次；排到退避结束再试一次（自愈）
+                scheduleUpload(wait + 2000L)
+                return@execute
+            }
             flush(ctx)
         }
     }
 
     private val lock2 = Any()
+
+    /** 下次允许自动重试的时间；0 表示没在退避 */
+    fun backoffUntil(c: Context): Long {
+        val n = Prefs.cloudFailN(c)
+        if (n <= 0) return 0L
+        val step = 5 * 60 * 1000L * (1L shl (n - 1).coerceAtMost(3))   // 5 / 10 / 20 / 40 → 封顶 30
+        val wait = step.coerceAtMost(30 * 60 * 1000L)
+        return Prefs.cloudFailAt(c) + wait
+    }
+
+    /** 不在退避里就返回 0，否则返回还要等多少毫秒 */
+    fun backoffRemain(c: Context): Long {
+        val until = backoffUntil(c)
+        if (until <= 0L) return 0L
+        return (until - System.currentTimeMillis()).coerceAtLeast(0L)
+    }
+
+    fun humanWait(ms: Long): String {
+        val m = (ms + 59999) / 60000
+        return if (m <= 1) "不到 1 分钟" else m.toString() + " 分钟"
+    }
 
     /** 把所有脏文件传上去，失败的保留脏标记 */
     private fun flush(ctx: Context) {
@@ -148,11 +175,13 @@ object CloudStore {
                 Prefs.setCloudCleared(ctx, name, false)
                 Prefs.setCloudLastSync(ctx, System.currentTimeMillis())
                 Prefs.setCloudLastError(ctx, "")
+                Prefs.resetCloudFail(ctx)
                 LogStore.add("CLOUD", "已上传 " + name + " （" + f.length() + " 字节）")
             } catch (e: Exception) {
                 val msg = name + "：" + (e.message ?: "上传失败")
                 Prefs.setCloudLastError(ctx, msg)
-                LogStore.add("CLOUD", "上传失败 " + msg)
+                Prefs.noteCloudFail(ctx)
+                LogStore.add("CLOUD", "上传失败 " + msg + "（" + humanWait(backoffRemain(ctx)) + "后再自动重试）")
                 // 不 break：一个文件失败不影响其它文件重试
             }
         }
@@ -176,6 +205,7 @@ object CloudStore {
             onDone?.invoke("还没配置云存储：先在设置里填服务器地址和 API Key")
             return
         }
+        Prefs.resetCloudFail(ctx)   // 手动点同步：立刻重试，不吃退避
         pool.execute {
             val report = StringBuilder()
             if (doPull) {
@@ -200,6 +230,13 @@ object CloudStore {
         val pending = pendingCount(ctx)
         val stale = System.currentTimeMillis() - Prefs.cloudLastPull(ctx) > 10 * 60 * 1000L
         if (pending == 0 && !stale) return
+        // 刚失败过：启动时不再无条件撞一次，等退避结束（scheduleUpload 会接上）
+        val wait = backoffRemain(ctx)
+        if (wait > 0) {
+            LogStore.add("CLOUD", "上次连接失败，自动重试暂停中（还有 " + humanWait(wait) + "）")
+            scheduleUpload(wait + 2000L)
+            return
+        }
         pool.execute {
             if (pending > 0) {
                 LogStore.add("CLOUD", "启动补传 " + pending + " 个文件")
