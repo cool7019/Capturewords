@@ -70,6 +70,33 @@ object Prefs {
         sp(ctx).edit().putBoolean("auto_fallback", on).apply()
     }
 
+    // ---------- 图片识别 · 云端 VLM（视觉大模型转写）----------
+    // 配好 Key 后图片识别先走云端 VLM；没开 / 没 Key / 请求失败 / 返回空，自动回落本地离线引擎。
+    fun vlmOn(ctx: Context): Boolean = sp(ctx).getBoolean("vlm_on", false)
+
+    fun setVlmOn(ctx: Context, on: Boolean) {
+        sp(ctx).edit().putBoolean("vlm_on", on).apply()
+    }
+
+    fun vlmKey(ctx: Context): String = sp(ctx).getString("vlm_key", "") ?: ""
+
+    fun setVlmKey(ctx: Context, k: String) {
+        sp(ctx).edit().putString("vlm_key", k.trim()).apply()
+    }
+
+    /** 只填到 /v1 这一级，App 自己补 /chat/completions */
+    fun vlmBase(ctx: Context): String = sp(ctx).getString("vlm_base", "") ?: ""
+
+    fun setVlmBase(ctx: Context, u: String) {
+        sp(ctx).edit().putString("vlm_base", u.trim()).apply()
+    }
+
+    fun vlmModel(ctx: Context): String = sp(ctx).getString("vlm_model", "") ?: ""
+
+    fun setVlmModel(ctx: Context, m: String) {
+        sp(ctx).edit().putString("vlm_model", m.trim()).apply()
+    }
+
     fun skin(ctx: Context): Int = sp(ctx).getInt("skin", 0)
 
     fun setSkin(ctx: Context, s: Int) {
@@ -339,6 +366,11 @@ object Prefs {
         o.put("customModel", customModel(ctx))
         o.put("autoFallback", autoFallback(ctx))
 
+        o.put("vlmOn", vlmOn(ctx))
+        o.put("vlmKey", vlmKey(ctx))
+        o.put("vlmBase", vlmBase(ctx))
+        o.put("vlmModel", vlmModel(ctx))
+
         o.put("cloudOn", cloudEnabled(ctx))
         o.put("cloudBase", cloudBase(ctx))
         o.put("cloudKey", cloudKey(ctx))
@@ -381,6 +413,11 @@ object Prefs {
         putStr("customBase", "custom_base")
         putStr("customModel", "custom_model")
         putBool("autoFallback", "auto_fallback")
+
+        putBool("vlmOn", "vlm_on")
+        putStr("vlmKey", "vlm_key")
+        putStr("vlmBase", "vlm_base")
+        putStr("vlmModel", "vlm_model")
 
         putBool("cloudOn", "cloud_on")
         putStr("cloudBase", "cloud_base")
