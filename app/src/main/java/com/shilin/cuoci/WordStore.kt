@@ -383,7 +383,7 @@ object WordStore {
 
     // ===== 单词本导入（v3.4）=====
 
-    /** 错词本里已经出现过的所有词（小写），导入前用来去重。 */
+    /** 单词本 / 错词本里已经出现过的所有词（小写），导入前用来去重。 */
     @Synchronized
     fun existingWords(): Set<String> {
         val set = HashSet<String>()
@@ -391,25 +391,51 @@ object WordStore {
         return set
     }
 
+    /** 批量写入结果：added 新增数，skippedExisting 命中已有跳过数，updatedExisting 补全了音标/释义的已有词数。 */
+    data class BatchResult(
+        val added: Int,
+        val skippedExisting: Int,
+        val updatedExisting: Int,
+        val addedWords: List<String>,
+        val failure: String = ""
+    )
+
     /**
      * 批量写入（导入单词本专用）：整批只落盘一次，不逐词发广播。
-     * 同一个词在任意一天已经存在，就不重复新增，只把缺的音标/释义补上。
-     * @return 实际新增的条数
+     * 同一个词在任意一天已经存在，就不重复新增；updateExisting=true 时，
+     * 顺带把已有词缺的音标/释义补上（跨天记录也补）。
      */
     @Synchronized
-    fun addBatch(items: List<Rec>, day: String, reason: String): Int {
-        if (items.isEmpty()) return 0
+    fun addBatchWithResult(
+        items: List<Rec>,
+        day: String,
+        reason: String,
+        updateExisting: Boolean
+    ): BatchResult {
+        if (items.isEmpty()) {
+            return BatchResult(0, 0, 0, emptyList(), "解析出 0 条，没有可写入的词")
+        }
         val list = data.getOrPut(day) { ArrayList() }
-        // 当天的词 → 下标；其他天的词只记「已存在」，不参与补全
+        // 当天的词 → 下标；其他天的词 → (天, 下标)，便于跨天补全
         val inDay = HashMap<String, Int>()
         for (i in list.indices) inDay[list[i].word.lowercase(Locale.getDefault())] = i
-        val elsewhere = HashSet<String>()
+        val elsewhere = HashMap<String, Pair<String, Int>>()
         for ((d, l) in data) {
             if (d == day) continue
-            for (r in l) elsewhere.add(r.word.lowercase(Locale.getDefault()))
+            for (i in l.indices) elsewhere[l[i].word.lowercase(Locale.getDefault())] = Pair(d, i)
         }
 
         var added = 0
+        var skippedExisting = 0
+        var updatedExisting = 0
+        val addedWords = ArrayList<String>()
+
+        fun backfill(old: Rec, ph: String, m: String): Pair<String, String> {
+            val newPh = if (old.phonetic.isEmpty()) ph else old.phonetic
+            val newM = if (old.meaning.isEmpty()) m else old.meaning
+            return Pair(newPh, newM)
+        }
+
         for (rec in items) {
             val w = rec.word.trim()
             if (w.isEmpty()) continue
@@ -417,25 +443,65 @@ object WordStore {
             val idx = inDay[k]
             if (idx != null) {
                 val old = list[idx]
-                val ph = if (old.phonetic.isEmpty()) rec.phonetic else old.phonetic
-                val m = if (old.meaning.isEmpty()) rec.meaning else old.meaning
+                val (ph, m) = backfill(old, rec.phonetic, rec.meaning)
                 if (ph != old.phonetic || m != old.meaning) {
-                    list[idx] = Rec(old.word, old.reason, old.time, ph, m)
+                    if (updateExisting) {
+                        list[idx] = Rec(old.word, old.reason, old.time, ph, m)
+                        updatedExisting++
+                    } else {
+                        skippedExisting++
+                    }
+                } else {
+                    skippedExisting++
                 }
                 continue
             }
-            if (elsewhere.contains(k)) continue
+            val elsewhereHit = elsewhere[k]
+            if (elsewhereHit != null) {
+                val (ed, ei) = elsewhereHit
+                val old = data[ed]!![ei]
+                val (ph, m) = backfill(old, rec.phonetic, rec.meaning)
+                if (ph != old.phonetic || m != old.meaning) {
+                    if (updateExisting) {
+                        data[ed]!![ei] = Rec(old.word, old.reason, old.time, ph, m)
+                        updatedExisting++
+                    } else {
+                        skippedExisting++
+                    }
+                } else {
+                    skippedExisting++
+                }
+                continue
+            }
             list.add(Rec(w, reason, System.currentTimeMillis(), rec.phonetic, rec.meaning))
             inDay[k] = list.size - 1
             added++
+            addedWords.add(w)
         }
 
-        if (added > 0) {
-            save()
-            LogStore.add("REC", "导入单词本：新增 " + added + " 个词（" + day + "，来源 " + reason + "）")
+        var failure = ""
+        if (added > 0 || updatedExisting > 0) {
+            try {
+                save()
+                LogStore.add(
+                    "REC",
+                    "导入单词本：新增 " + added + " 个词，补全已有词 " + updatedExisting +
+                        " 个（" + day + "，来源 " + reason + "）"
+                )
+            } catch (e: Exception) {
+                failure = "写入存储失败：" + e.message
+                LogStore.add("REC", "导入写入失败：" + e.message)
+            }
+        } else {
+            failure = "全部已在单词本里，0 个新词"
         }
-        return added
+        return BatchResult(added, skippedExisting, updatedExisting, addedWords, failure)
     }
+
+    /** 兼容旧调用：只返回新增条数，不补全已有词。 */
+    @Synchronized
+    fun addBatch(items: List<Rec>, day: String, reason: String): Int =
+        addBatchWithResult(items, day, reason, false).added
 
     /** 撤销一次导入：只删该天里 reason 匹配、且在这次名单里的词。 */
     @Synchronized
