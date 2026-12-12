@@ -14,13 +14,13 @@ import androidx.appcompat.app.AppCompatActivity
 import kotlin.math.roundToInt
 
 /**
- * 语境辨义的答题记录（v3.8）。
+ * 语境辨义的答题记录（v3.8，v3.17 重构）。
  *
  * 记录会一直累积，所以这页的重点是「别乱」：
  *   - 按天分组，每天一行标题（日期 + 题数 + 对几道），点一下折叠 / 展开；
  *   - 默认只展开最近 7 天，更早的要点「加载更早」才显示；
  *   - 顶部可以切「全部 / 只看错题」；
- *   - 底部提供「只留最近 30 天 / 清空全部」，清之前弹确认。
+ *   - 底部提供「只留最近 30 天 / 清空全部」，清之前弹确认；词级对错次数保留。
  */
 class SenseHistoryActivity : AppCompatActivity() {
 
@@ -128,8 +128,11 @@ class SenseHistoryActivity : AppCompatActivity() {
         val total = all.size
         val right = all.count { it.ok }
         val rate = if (total == 0) 0 else (right * 100.0 / total).roundToInt()
+        val lifeR = SenseRecord.lifetimeRight()
+        val lifeW = SenseRecord.lifetimeWrong()
         tvHead.text = if (total == 0) "还没有答题记录。去语境辨义练几题就有了。"
-        else "共练 $total 题 · 对 $right · 正确率 $rate%" + (if (onlyWrong) " · 只看错题" else "")
+        else "本记录 $total 题 · 对 $right · 正确率 $rate%" + (if (onlyWrong) " · 只看错题" else "") +
+            "\n累计对 $lifeR · 错 $lifeW（清记录保留，不跟着删）"
 
         if (groups.isEmpty()) {
             addLine(if (onlyWrong) "没有错题，全对。" else "没有记录。")
@@ -175,7 +178,8 @@ class SenseHistoryActivity : AppCompatActivity() {
         card.layoutParams = lp
 
         val line = TextView(this)
-        line.text = (if (r.ok) "✓ " else "✗ ") + r.word
+        val roundTag = if (r.round == 2) "〔二轮〕" else ""
+        line.text = (if (r.ok) "✓ " else "✗ ") + roundTag + r.word
         line.textSize = 16f
         line.setTextColor(if (r.ok) GREEN else RED)
         card.addView(line)
@@ -188,6 +192,21 @@ class SenseHistoryActivity : AppCompatActivity() {
         sub.setPadding(0, dp(3), 0, dp(3))
         card.addView(sub)
 
+        if (r.sense.isNotBlank()) {
+            val s = TextView(this)
+            s.text = "这里取的意思：" + r.sense
+            s.textSize = 12.5f
+            s.setTextColor(SkinManager.textMain(this))
+            s.setPadding(0, dp(2), 0, dp(2))
+            card.addView(s)
+        }
+        if (r.others.isNotEmpty()) {
+            val o = TextView(this)
+            o.text = "其他义项：" + r.others.joinToString(" ／ ")
+            o.textSize = 11.5f
+            o.setTextColor(SkinManager.textTertiary(this))
+            card.addView(o)
+        }
         if (r.ctx.isNotBlank()) {
             val c = TextView(this)
             c.text = if (r.ctx.length > 100) r.ctx.substring(0, 100) + "…" else r.ctx
@@ -195,13 +214,27 @@ class SenseHistoryActivity : AppCompatActivity() {
             c.setTextColor(SkinManager.textTertiary(this))
             card.addView(c)
         }
+        if (r.zh.isNotBlank()) {
+            val z = TextView(this)
+            z.text = "译文：" + r.zh
+            z.textSize = 11.5f
+            z.setTextColor(SkinManager.textTertiary(this))
+            card.addView(z)
+        }
+        if (r.why.isNotBlank()) {
+            val w = TextView(this)
+            w.text = "判断依据：" + r.why
+            w.textSize = 11.5f
+            w.setTextColor(SkinManager.textTertiary(this))
+            card.addView(w)
+        }
         return card
     }
 
     private fun confirmTrim() {
         AlertDialog.Builder(this)
             .setTitle("只留最近 30 天")
-            .setMessage("30 天以前的答题记录会删掉。删了以后那些词可以重新出题，错词本 / 单词本不受影响。")
+            .setMessage("30 天以前的答题记录会删掉。删了以后那些词可以重新出题；错词本 / 单词本不受影响，累计对错次数也保留。")
             .setNegativeButton("取消", null)
             .setPositiveButton("删除") { _, _ ->
                 Thread {
@@ -218,7 +251,7 @@ class SenseHistoryActivity : AppCompatActivity() {
     private fun confirmClear() {
         AlertDialog.Builder(this)
             .setTitle("清空答题记录")
-            .setMessage("所有辨义答题记录都会删掉，词会重新进入出题池。累计战绩（X 题 / 对 Y 题）不会重置。")
+            .setMessage("所有辨义答题记录都会删掉，词会重新进入出题池。累计题量、答对次数，以及每个词的对错次数都保留，不会跟着清空。")
             .setNegativeButton("取消", null)
             .setPositiveButton("清空") { _, _ ->
                 Thread {
