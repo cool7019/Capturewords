@@ -55,6 +55,9 @@ class SenseDrillActivity : AppCompatActivity() {
     private var statSaved = false
     private val wrongItems = ArrayList<SenseGen.Item>()
 
+    /** 当前轮次：1=首轮全覆盖，2=错题重练（AI 重新出一套不同的题） */
+    private var round = 1
+
     private var optionButtons = ArrayList<MaterialButton>()
     private var feedback: LinearLayout? = null
     private var btnNext: MaterialButton? = null
@@ -112,7 +115,7 @@ class SenseDrillActivity : AppCompatActivity() {
         }
 
         val btnHist = chip("记录")
-        val lp3 = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        val lp3 = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         lp3.leftMargin = dp(8)
         btnHist.layoutParams = lp3
         btnHist.setOnClickListener {
@@ -124,7 +127,7 @@ class SenseDrillActivity : AppCompatActivity() {
         bar.addView(btnHist)
         root.addView(bar)
 
-        val hint = note("每次都是现场出的新题，不存盘；退出就作废。")
+        val hint = note("先把池里每个词过一遍；全练完后，首轮答错的词自动进第二轮，AI 重新出题。题目和作答记录都会存下来，退出不丢。")
         hint.setPadding(dp(16), 0, dp(16), 0)
         root.addView(hint)
 
@@ -146,10 +149,13 @@ class SenseDrillActivity : AppCompatActivity() {
         barWrong.text = poolLabel(false)
     }
 
-    /** 「单词本 (剩 12/80)」：斜杠后面是这个池的总数，前面是还没练过的 */
+    private fun sourceWords(): List<String> =
+        if (poolDict) WordStore.dictWords() else WordStore.wrongWords()
+
+    /** 「单词本 (剩 12/80)」：斜杠后面是这个池的总数，前面是首轮还没练过的 */
     private fun poolLabel(dict: Boolean): String {
         val src = if (dict) WordStore.dictWords() else WordStore.wrongWords()
-        val done = SenseRecord.doneWords()
+        val done = SenseRecord.round1Done()
         val left = src.count { !done.contains(it.lowercase(java.util.Locale.getDefault())) }
         return (if (dict) "单词本" else "错词本") + " (剩 " + left + "/" + src.size + ")"
     }
@@ -181,10 +187,12 @@ class SenseDrillActivity : AppCompatActivity() {
      * 单词本 = 导入 / 抓词书进来的词；错词本 = 答错、收藏、手动添加的词。两池按 reason 区分，互不混淆。
      * 池里词不够 3 个就补另一池的量？不补——用户就是想练「自己要背的那本」，
      * 混进错词反而分不清是在练词书还是在罚错。
+     *
+     * v3.17 两轮调度：先取首轮没练过的词；首轮全完后，再取首轮答错、尚未二轮的词。
      */
     private fun pickWords(): List<String> {
-        val src = if (poolDict) WordStore.dictWords() else WordStore.wrongWords()
-        val done = SenseRecord.doneWords()          // v3.8：练过的词不再出
+        val src = sourceWords()
+        val done = SenseRecord.round1Done()
         val out = ArrayList<String>(MAX_WORDS)
         for (w in src) {
             if (out.size >= MAX_WORDS) break
@@ -192,14 +200,14 @@ class SenseDrillActivity : AppCompatActivity() {
             if (done.contains(w.lowercase(java.util.Locale.getDefault()))) continue
             out.add(w)
         }
-        return out
-    }
-
-    /** 这个池还剩多少没练过的词 */
-    private fun leftInPool(): Int {
-        val src = if (poolDict) WordStore.dictWords() else WordStore.wrongWords()
-        val done = SenseRecord.doneWords()
-        return src.count { !done.contains(it.lowercase(java.util.Locale.getDefault())) }
+        if (out.isNotEmpty()) {
+            round = 1
+            return out
+        }
+        // 首轮全覆盖完 → 错题重练，AI 重新出题
+        round = 2
+        val pool = if (poolDict) "单词本" else "错词本"
+        return SenseRecord.round2Pending(src, pool).take(MAX_WORDS)
     }
 
     private fun load(force: Boolean) {
@@ -255,8 +263,9 @@ class SenseDrillActivity : AppCompatActivity() {
 
     private fun renderLoading(n: Int) {
         content.removeAllViews()
-        content.addView(tv("正在给 $n 个" + (if (poolDict) "单词本里的词" else "错词") + "造语境…", 16f, SkinManager.textMain(this)))
-        content.addView(note("每道题都会写一段英文，再从这个词的多个义项里出 4 个选项。"))
+        val phase = if (round == 2) "错题重练 · 重新出题" else "首轮过一遍"
+        content.addView(tv("【$phase】正在给 $n 个" + (if (poolDict) "单词本里的词" else "错词") + "造语境…", 16f, SkinManager.textMain(this)))
+        content.addView(note("每道题都会写一段英文，再从这个词的多个义项里出 4 个选项。第二轮的语境和选项都重新写。"))
         tvLoading = tv("AI 正在出题… 0 / 1 批", 13f, SkinManager.brand(this))
         tvLoading!!.setPadding(0, dp(14), 0, 0)
         content.addView(tvLoading)
@@ -276,15 +285,16 @@ class SenseDrillActivity : AppCompatActivity() {
         })
     }
 
-    /** 池里有词但都练过了：给出「重练」和「看记录」的出口，而不是卡在空页面 */
+    /** 池里有词但都练过了（含二轮错题）：给出「重练」和「看记录」的出口，而不是卡在空页面 */
     private fun renderAllDone(poolSize: Int) {
         content.removeAllViews()
         val pool = if (poolDict) "单词本" else "错词本"
-        content.addView(tv("$pool 里的词都练过了", 18f, SkinManager.textMain(this), bold = true))
+        content.addView(tv("$pool 里的词都练完了", 18f, SkinManager.textMain(this), bold = true))
         content.addView(
             note(
-                "共 $poolSize 个词，每个都出过题了，所以这一批不再重复。" +
-                    "想再练一遍就把这个池的练习记录清掉（不影响错词本、单词本本身）。"
+                "共 $poolSize 个词：首轮各过了一遍，首轮答错的词也进第二轮重新出过题。" +
+                    "累计对 ${SenseRecord.lifetimeRight()} · 错 ${SenseRecord.lifetimeWrong()}（清记录也保留）。" +
+                    "想再从头练一遍，就把这个池的练习记录清掉（不影响错词本、单词本本身和累计对错次数）。"
             )
         )
         content.addView(primary("重新练这 $poolSize 个词") {
@@ -409,7 +419,7 @@ class SenseDrillActivity : AppCompatActivity() {
         val ok = i == q.answer
         if (ok) correctCount++ else wrongItems.add(q.item)
 
-        // v3.8：每题落一条记录（词、对错、选了什么、正确答案、语境），用于「做过的不重复」和「答题记录」
+        // v3.17：每题落一条完整题目快照（语境/译文/正确释义/干扰项/依据 + 对错 + 轮次），退出不丢
         try {
             SenseRecord.add(
                 word = q.item.word,
@@ -417,7 +427,12 @@ class SenseDrillActivity : AppCompatActivity() {
                 picked = q.options.getOrElse(i) { "" },
                 right = q.options.getOrElse(q.answer) { "" },
                 ctx = q.item.ctx,
-                pool = if (poolDict) "单词本" else "错词本"
+                pool = if (poolDict) "单词本" else "错词本",
+                round = round,
+                sense = q.item.sense,
+                others = q.item.others,
+                zh = q.item.zh,
+                why = q.item.why
             )
         } catch (e: Exception) {
             LogStore.add("STORE", "答题记录写入失败：" + e.message)
