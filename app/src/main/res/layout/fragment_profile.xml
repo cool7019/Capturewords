@@ -259,7 +259,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="导出数据（发到另一台设备）" />
+                android:text="导出数据（含主题 / API Key / 云配置）" />
 
             <Button
                 android:id="@+id/btnImport"
@@ -273,7 +273,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="两台设备都装了本 App 时：A 设备导出 → 微信发到 B 设备 → B 导入，就能合并（同一词只算一次）"
+                android:text="两台设备都装了本 App 时：A 设备导出 → 微信发到 B 设备 → B 导入，就能合并（同一词只算一次）；主题、API Key、云存储配置也一起带过去"
                 android:textColor="?attr/textTertiary"
                 android:textSize="11sp" />
         </LinearLayout>

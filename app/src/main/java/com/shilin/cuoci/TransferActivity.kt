@@ -74,7 +74,7 @@ class TransferActivity : AppCompatActivity() {
 
         Thread {
             val ok = LanTransfer.serve(
-                { Backup.exportJson() },
+                { Backup.exportJson(this) },
                 120000,
                 { s -> handler.post { tvServeState.text = s } },
                 { remote ->
@@ -110,7 +110,7 @@ class TransferActivity : AppCompatActivity() {
         btnFetch.isEnabled = false
         btnFetch.text = "同步中…"
 
-        val myJson = Backup.exportJson()
+        val myJson = Backup.exportJson(this)
 
         Thread {
             val remote = LanTransfer.sync(ip, myJson, 60000) { s ->

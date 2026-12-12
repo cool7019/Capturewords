@@ -17,15 +17,15 @@ object Backup {
 
     fun export(ctx: Context): File {
         val f = File(ctx.cacheDir, "错词捕手备份-" + DayUtil.todayKey() + ".json")
-        f.writeText(exportJson(), Charsets.UTF_8)
+        f.writeText(exportJson(ctx), Charsets.UTF_8)
         return f
     }
 
     /** 导出成 JSON 字符串（局域网直传用） */
-    fun exportJson(): String {
+    fun exportJson(ctx: Context): String {
         val root = JSONObject()
         root.put("app", "cuoci")
-        root.put("version", 1)
+        root.put("version", 2)
         root.put("exportAt", System.currentTimeMillis())
         root.put("records", WordStore.exportData())
         root.put("essays", EssayStore.exportData())
@@ -33,6 +33,8 @@ object Backup {
         root.put("usage", UsageStore.exportData())
         root.put("review", ReviewStore.exportData())
         root.put("pet", PetStore.exportData())
+        // v3.10：外观背景、AI 服务商与各 Key、云存储配置、偏好档位一起备份
+        root.put("settings", Prefs.exportSettings(ctx) as Any)
         return root.toString()
     }
 
@@ -54,6 +56,7 @@ object Backup {
         UsageStore.mergeData(root.optJSONObject("usage") ?: JSONObject())
         ReviewStore.mergeData(root.optJSONObject("review") ?: JSONObject())
         PetStore.mergeData(root.optJSONObject("pet") ?: JSONObject())
+        Prefs.importSettings(ctx, root.optJSONObject("settings"))
         return MergeResult(words, essays)
     }
 

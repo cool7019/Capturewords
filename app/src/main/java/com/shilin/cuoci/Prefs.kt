@@ -1,6 +1,7 @@
 package com.shilin.cuoci
 
 import android.content.Context
+import org.json.JSONObject
 
 object Prefs {
     private const val FILE = "cuoci_prefs"
@@ -316,5 +317,83 @@ object Prefs {
         for (k in toRemove) e.remove(k)
         e.apply()
         return toRemove.size
+    }
+
+    // ---------- 备份导出/导入（v3.10）----------
+    // 外观背景、AI 服务商与各 Key、云存储配置、偏好档位都进备份；
+    // 临时缓存（syn2_/der_/confuse_/sense_）、云脏标记/退避状态、撤销导入记录不导。
+    fun exportSettings(ctx: Context): JSONObject {
+        val o = JSONObject()
+        o.put("skin", skin(ctx))
+        o.put("sentenceLevel", sentenceLevel(ctx))
+        o.put("essayLevel", essayLevel(ctx))
+        o.put("examLevel", examLevel(ctx))
+        o.put("examType", examType(ctx))
+
+        o.put("provider", provider(ctx))
+        o.put("apiKey", apiKey(ctx))
+        o.put("hunyuanKey", hunyuanKey(ctx))
+        o.put("hunyuanModel", hunyuanModel(ctx))
+        o.put("customKey", customKey(ctx))
+        o.put("customBase", customBase(ctx))
+        o.put("customModel", customModel(ctx))
+        o.put("autoFallback", autoFallback(ctx))
+
+        o.put("cloudOn", cloudEnabled(ctx))
+        o.put("cloudBase", cloudBase(ctx))
+        o.put("cloudKey", cloudKey(ctx))
+        o.put("cloudPrefix", cloudPrefix(ctx))
+
+        o.put("favCapture", favCapture(ctx))
+        o.put("senseTotal", senseTotal(ctx))
+        o.put("senseCorrect", senseCorrect(ctx))
+        o.put("extLearned", extLearned(ctx))
+        o.put("extDay", extDay(ctx))
+        o.put("extSrc", extSrc(ctx))
+        return o
+    }
+
+    /** 只合并备份里出现过的键；缺的键保留本机现状，不清空。 */
+    fun importSettings(ctx: Context, o: JSONObject?) {
+        if (o == null) return
+        val e = sp(ctx).edit()
+        fun putInt(key: String, target: String) {
+            if (o.has(key)) e.putInt(target, o.optInt(key))
+        }
+        fun putStr(key: String, target: String) {
+            if (o.has(key)) e.putString(target, o.optString(key, ""))
+        }
+        fun putBool(key: String, target: String) {
+            if (o.has(key)) e.putBoolean(target, o.optBoolean(key))
+        }
+
+        putInt("skin", "skin")
+        putInt("sentenceLevel", "sentence_level")
+        putInt("essayLevel", "essay_level")
+        putInt("examLevel", "exam_level")
+        putInt("examType", "exam_type")
+
+        putInt("provider", "ai_provider")
+        putStr("apiKey", KEY_API)
+        putStr("hunyuanKey", KEY_HUNYUAN)
+        putStr("hunyuanModel", "hunyuan_model")
+        putStr("customKey", "custom_key")
+        putStr("customBase", "custom_base")
+        putStr("customModel", "custom_model")
+        putBool("autoFallback", "auto_fallback")
+
+        putBool("cloudOn", "cloud_on")
+        putStr("cloudBase", "cloud_base")
+        putStr("cloudKey", "cloud_key")
+        putStr("cloudPrefix", "cloud_prefix")
+
+        putBool("favCapture", "fav_capture")
+        putInt("senseTotal", "sense_total")
+        putInt("senseCorrect", "sense_correct")
+        putInt("extLearned", "ext_learned")
+        putStr("extDay", "ext_day")
+        putStr("extSrc", "ext_src")
+
+        e.apply()
     }
 }

@@ -250,7 +250,7 @@ class ProfileFragment : Fragment() {
             refresh()
             AlertDialog.Builder(requireContext())
                 .setTitle("导入完成")
-                .setMessage("新增 " + r.words + " 个错词，" + r.essays + " 天短文。\n\n如果页面没变化，退出重进一下。")
+                .setMessage("新增 " + r.words + " 个错词，" + r.essays + " 天短文。\n外观主题、API Key 与云存储配置也已一并导入。\n\n如果页面没变化，退出重进一下。")
                 .setPositiveButton("好", null)
                 .show()
         } catch (e: Exception) {
