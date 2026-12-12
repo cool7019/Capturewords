@@ -562,11 +562,12 @@ class CuociAccessibilityService : AccessibilityService() {
             dumpAllTargetWindows()
         }
         WordHarvest.stop(reason)
+        val hint = if (WordHarvest.count() == 0) "；读不到的词行可截图后用「图片识别」导入" else ""
         try {
             mainHandler.post {
                 android.widget.Toast.makeText(
                     this,
-                    "抓词结束：" + WordHarvest.count() + " 个词（" + reason + "）",
+                    "抓词结束：" + WordHarvest.count() + " 个词（" + reason + "）" + hint,
                     android.widget.Toast.LENGTH_LONG
                 ).show()
             }
@@ -817,40 +818,21 @@ class CuociAccessibilityService : AccessibilityService() {
     // ======== 下面是调试用（只在「调试日志」页手动触发，不参与自动判定） ========
 
     fun dumpToLog() {
-        var root = rootInActiveWindow
-        if (root == null || root.packageName?.toString() != TARGET_PKG) {
-            // 性能闸门：不在「不背单词」里就直接放弃。以前每 350ms 都枚举 windows 取 root，
-            // 等于每 350ms 跨进程读一次前台 App 的整棵界面树 —— 这是本 App 里输入/删字卡顿的元凶。
-            if (SystemClock.uptimeMillis() - lastTargetAt > 3000L) {
-                if (root != null) root.recycle()
-                return
-            }
-            var found: AccessibilityNodeInfo? = null
-            try {
-                for (w in windows) {
-                    val r = w.root ?: continue
-                    if (r.packageName?.toString() == TARGET_PKG) {
-                        found = r
-                        break
-                    }
-                }
-            } catch (e: Exception) {
-                LogStore.add("DUMP", "枚举窗口失败：" + e.message)
-            }
-            if (found != null) root = found
-        }
-        if (root == null) {
-            LogStore.add("DUMP", "拿不到界面（root = null）")
+        // 手动抓屏：枚举全部目标窗口（弹窗/菜单之外的应用窗口也一并转储），便于判断词行有没有暴露无障碍节点
+        val best = pickTargetRoot()
+        if (best == null) {
+            LogStore.add("DUMP", "拿不到界面（root=null，窗口枚举里也没有目标应用）")
             return
         }
-
-        val pkg = root.packageName?.toString() ?: "?"
-        LogStore.add("DUMP", "===== 快照开始 pkg=" + pkg + " =====")
-        logState(root)
-        val counter = intArrayOf(0)
-        walk(root, 0, counter)
-        LogStore.add("DUMP", "===== 快照结束（" + counter[0] + " 个节点）=====")
-        root.recycle()
+        try {
+            val pkg = best.packageName?.toString() ?: "?"
+            LogStore.add("DUMP", "===== 快照开始 pkg=" + pkg + " =====")
+            logState(best)
+        } catch (e: Exception) {
+            LogStore.add("DUMP", "快照读取异常：" + e.message)
+        }
+        dumpAllTargetWindows()
+        best.recycle()
     }
 
     private fun logState(root: AccessibilityNodeInfo) {
