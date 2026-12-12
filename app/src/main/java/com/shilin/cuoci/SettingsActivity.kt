@@ -154,6 +154,7 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         bindCloud()
+        bindVlm()
 
         loadProvider(Prefs.provider(this))
 
@@ -304,6 +305,51 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
         renderState()
+    }
+
+    // ==================== 图片识别 · 云端 VLM ====================
+
+    private fun bindVlm() {
+        val sw = findViewById<CheckBox>(R.id.swVlm)
+        val etBase = findViewById<EditText>(R.id.etVlmBase)
+        val etKey = findViewById<EditText>(R.id.etVlmKey)
+        val etModel = findViewById<EditText>(R.id.etVlmModel)
+        val tv = findViewById<TextView>(R.id.tvVlmState)
+
+        sw.isChecked = Prefs.vlmOn(this)
+        etBase.setText(Prefs.vlmBase(this))
+        etKey.setText(Prefs.vlmKey(this))
+        etModel.setText(Prefs.vlmModel(this))
+
+        fun render() {
+            val complete = etKey.text.toString().isNotBlank() &&
+                etModel.text.toString().isNotBlank() && etBase.text.toString().isNotBlank()
+            tv.text = when {
+                !Prefs.vlmOn(this) -> "未开启：图片识别走本地离线引擎（ML Kit + Tesseract）"
+                complete -> "已开启：图片识别先走云端 VLM，失败 / 返回空自动回落离线引擎"
+                else -> "已勾选但信息不全：补全接口地址 / Key / 模型名后才会走云端"
+            }
+        }
+
+        sw.setOnCheckedChangeListener { _, on ->
+            Prefs.setVlmOn(this, on)
+            render()
+        }
+
+        findViewById<Button>(R.id.btnVlmSave).setOnClickListener {
+            Prefs.setVlmBase(this, etBase.text.toString())
+            Prefs.setVlmKey(this, etKey.text.toString())
+            Prefs.setVlmModel(this, etModel.text.toString())
+            val complete = etKey.text.toString().isNotBlank() &&
+                etModel.text.toString().isNotBlank() && etBase.text.toString().isNotBlank()
+            if (complete && !Prefs.vlmOn(this)) {
+                Prefs.setVlmOn(this, true)
+                sw.isChecked = true
+            }
+            Toast.makeText(this, "已保存 VLM 设置", Toast.LENGTH_SHORT).show()
+            render()
+        }
+        render()
     }
 
     // ==================== 云存储 ====================
