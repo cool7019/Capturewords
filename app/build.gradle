@@ -10,8 +10,8 @@ android {
         applicationId "com.shilin.cuoci"
         minSdk 30
         targetSdk 31
-        versionCode 37
-        versionName "3.10"
+        versionCode 38
+        versionName "3.11"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         // 只打 ARM 架构（手机都是 ARM），x86/x86_64 原生库不进包，压体积
@@ -55,6 +55,7 @@ dependencies {
     implementation 'com.google.android.material:material:1.4.0'
     implementation 'androidx.constraintlayout:constraintlayout:2.0.4'
     // 离线文字识别（v3.9）：从截图/词书图片里读出英文单词，不需要联网、不依赖 Google Play 服务
+    // 注：16.0.1 会带起要求 compileSdk 33 的 androidx 传递依赖，本机只有 platform 31，先锁 16.0.0
     implementation 'com.google.mlkit:text-recognition:16.0.0'
     testImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'androidx.test.ext:junit:1.1.3'

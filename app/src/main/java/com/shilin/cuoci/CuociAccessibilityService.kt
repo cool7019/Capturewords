@@ -553,6 +553,18 @@ class CuociAccessibilityService : AccessibilityService() {
     private fun finishHarvest(reason: String) {
         harvesting = false
         stopHarvestRunnable()
+        // 一个词都没抓到：把界面控件树转储到日志，便于回头看单词挂在哪个控件 / 有没有 text
+        if (WordHarvest.count() == 0) {
+            try {
+                val r = rootInActiveWindow
+                if (r != null) {
+                    walk(r, 0, intArrayOf(0))
+                    r.recycle()
+                }
+            } catch (e: Exception) {
+                LogStore.add("HARVEST", "控件树转储失败：" + e.message)
+            }
+        }
         WordHarvest.stop(reason)
         try {
             mainHandler.post {
@@ -578,6 +590,23 @@ class CuociAccessibilityService : AccessibilityService() {
      * 优先拿带 tv_word 的节点；拿不到就靠「纯英文字符串 + 附近中文」兜底。
      * @return 页面上第一个可滚动的节点（调用方负责 recycle），没有则 null
      */
+    /** 把一行界面文字收进抓词结果；先按带释义解析，纯英文单词再兜底直接收。 */
+    private fun harvestAddLine(raw: String, n: AccessibilityNodeInfo) {
+        val line = raw.trim()
+        if (line.isEmpty()) return
+        val item = WordBookImport.fromLine(line)
+        if (item != null) {
+            var meaning = item.meaning
+            if (meaning.isEmpty()) meaning = nearbyMeaning(n)
+            WordHarvest.add(item.word, meaning, item.phonetic)
+            return
+        }
+        // 兜底：单词行里 text 只挂了英文、释义在兄弟节点时，也先把词收下
+        if (line.matches(Regex("^[A-Za-z][A-Za-z'\\-]{1,30}$"))) {
+            WordHarvest.add(line, "", "")
+        }
+    }
+
     private fun harvestTree(root: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
         if (depth > 30) return null
         // 「不背单词」的单词行多半带 tv_word，命中就整批收，比逐节点猜更准
@@ -587,13 +616,8 @@ class CuociAccessibilityService : AccessibilityService() {
                 if (list != null) {
                     for (n in list) {
                         try {
-                            val t = (n.text?.toString() ?: "").trim()
-                            val item = WordBookImport.fromLine(t)
-                            if (item != null) {
-                                var meaning = item.meaning
-                                if (meaning.isEmpty()) meaning = nearbyMeaning(n)
-                                WordHarvest.add(item.word, meaning, item.phonetic)
-                            }
+                            harvestAddLine(n.text?.toString() ?: "", n)
+                            harvestAddLine(n.contentDescription?.toString() ?: "", n)
                         } finally {
                             n.recycle()
                         }
@@ -608,15 +632,9 @@ class CuociAccessibilityService : AccessibilityService() {
             scrollable = root
         }
 
-        val text = (root.text?.toString() ?: "").trim()
-        if (text.isNotEmpty()) {
-            val item = WordBookImport.fromLine(text)
-            if (item != null) {
-                var meaning = item.meaning
-                if (meaning.isEmpty()) meaning = nearbyMeaning(root)
-                WordHarvest.add(item.word, meaning, item.phonetic)
-            }
-        }
+        harvestAddLine(root.text?.toString() ?: "", root)
+        val desc = root.contentDescription?.toString() ?: ""
+        if (desc.isNotEmpty()) harvestAddLine(desc, root)
 
         for (i in 0 until root.childCount) {
             val c = root.getChild(i) ?: continue
