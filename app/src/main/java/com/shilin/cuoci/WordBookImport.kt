@@ -8,7 +8,7 @@ import java.util.Locale
  * 单词本导入解析（v3.4）。
  *
  * 目标：把外部单词本（txt / csv / json）解析成「单词 + 音标 + 释义」三元组，
- * 交给 [WordStore.addBatch] 一次性写进错词本，之后照常参与例句、短文、拆句、套题、统计。
+ * 交给 [WordStore.addBatch] 一次性写进单词本，之后照常参与例句、短文、拆句、套题、统计。
  *
  * 只做解析，不碰存储和界面：解析结果可以先生成预览给用户看，用户确认了再落盘。
  */
@@ -16,15 +16,16 @@ object WordBookImport {
 
     data class Item(val word: String, val phonetic: String, val meaning: String)
 
-    /** 解析结果。items 已经剔除「错词本里已有的词」，只剩可以真正新增的。 */
+    /** 解析结果。items 是可以真正新增的词；dupItems 是本机已有、默认跳过的词。 */
     data class Preview(
         val items: List<Item>,
-        val dup: Int,        // 错词本里已经有，跳过
+        val dup: Int,         // 本机单词本/错词本里已经有，跳过
         val repeatInFile: Int, // 文件内部重复
-        val invalid: Int,    // 认不出单词的行
-        val lines: Int,      // 参与解析的有效行数
-        val format: String,  // 识别到的格式，给用户看
-        val sample: List<Item>
+        val invalid: Int,     // 认不出单词的行
+        val lines: Int,       // 参与解析的有效行数
+        val format: String,   // 识别到的格式，给用户看
+        val sample: List<Item>,
+        val dupItems: List<Item> = emptyList()
     ) {
         val ok: Boolean get() = items.isNotEmpty()
     }
@@ -324,19 +325,20 @@ object WordBookImport {
         }
 
         val fresh = ArrayList<Item>(kept.size)
-        var dup = 0
+        val dupItems = ArrayList<Item>()
         for (item in kept) {
-            if (existing.contains(item.word.lowercase(Locale.getDefault()))) dup++ else fresh.add(item)
+            if (existing.contains(item.word.lowercase(Locale.getDefault()))) dupItems.add(item) else fresh.add(item)
         }
 
         return Preview(
             items = fresh,
-            dup = dup,
+            dup = dupItems.size,
             repeatInFile = repeat,
             invalid = invalid,
             lines = lines,
             format = format,
-            sample = fresh.take(6)
+            sample = fresh.take(6) + dupItems.take(4),
+            dupItems = dupItems
         )
     }
 }
