@@ -300,6 +300,14 @@ object Prefs {
         sp(ctx).edit().remove("imp_day").remove("imp_words").remove("imp_time").apply()
     }
 
+    // ---------- 网页生词本同步（v3.26）----------
+    // Cookie 只存本机私有目录，不进备份（换机后重新登录网页复制即可）。
+    fun bbdcCookie(ctx: Context): String = sp(ctx).getString("bbdc_cookie", "") ?: ""
+
+    fun setBbdcCookie(ctx: Context, v: String) {
+        sp(ctx).edit().putString("bbdc_cookie", v.trim()).apply()
+    }
+
     // ---------- 收藏抓取（v3.5）----------
     // 在「不背单词」里点收藏，是否把这个词也记进错词本。默认开
     fun favCapture(ctx: Context): Boolean = sp(ctx).getBoolean("fav_capture", true)

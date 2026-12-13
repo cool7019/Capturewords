@@ -8,6 +8,7 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -35,6 +36,7 @@ class WordBookActivity : AppCompatActivity() {
     private lateinit var box: LinearLayout
     private lateinit var btnGroup: Button
     private lateinit var btnFill: Button
+    private lateinit var btnSync: Button
     private val chips = ArrayList<Button>()
     private val main = Handler(Looper.getMainLooper())
 
@@ -43,6 +45,7 @@ class WordBookActivity : AppCompatActivity() {
     private var all: List<Row> = emptyList()
     private var showing: List<Row> = emptyList()
     private var filling = false
+    private var syncing = false
 
     private class Row(val day: String, val rec: WordStore.Rec)
 
@@ -136,6 +139,13 @@ class WordBookActivity : AppCompatActivity() {
             startActivity(Intent(this, ImportWordsActivity::class.java))
         }
 
+        btnSync = Button(this)
+        btnSync.text = "同步生词本"
+        val lpSync = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        lpSync.leftMargin = dp(8)
+        btnSync.layoutParams = lpSync
+        btnSync.setOnClickListener { syncFromWeb() }
+
         val btnSense = Button(this)
         btnSense.text = "练语境辨义"
         val lp2 = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -146,6 +156,7 @@ class WordBookActivity : AppCompatActivity() {
         }
 
         tools.addView(btnImport)
+        tools.addView(btnSync)
         tools.addView(btnSense)
         root.addView(tools)
 
@@ -199,6 +210,8 @@ class WordBookActivity : AppCompatActivity() {
         btnGroup.text = if (grouped) "按天数分组" else "按时间平铺"
         btnFill.text = if (filling) "补全中…" else "补全释义（" + missing + "）"
         btnFill.isEnabled = missing > 0 && !filling
+        btnSync.text = if (syncing) "同步中…" else "同步生词本"
+        btnSync.isEnabled = !syncing
 
         showing = all.filter { inRange(it.day) }
         box.removeAllViews()
@@ -349,6 +362,60 @@ class WordBookActivity : AppCompatActivity() {
                 val msg = "补全 " + okCount + " 个" + if (failBatches > 0) "，失败 " + failBatches + " 批" else ""
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 LogStore.add("DICT", "单词本补全：" + msg)
+                reload()
+            }
+        }.start()
+    }
+
+    /** 网页生词本：弹框填 Cookie（存本机），后台分页拉取并进单词本 */
+    private fun syncFromWeb() {
+        if (syncing) return
+        val input = EditText(this)
+        input.setText(Prefs.bbdcCookie(this))
+        input.setHint("粘贴整段 Cookie")
+        val container = LinearLayout(this)
+        container.orientation = LinearLayout.VERTICAL
+        container.setPadding(dp(16), dp(8), dp(16), 0)
+        container.addView(input)
+
+        AlertDialog.Builder(this)
+            .setTitle("同步网页生词本")
+            .setMessage(
+                "获取 Cookie：浏览器登录 bbdc.cn 打开「生词本」，F12 → Network → 刷新，复制请求里的整段 Cookie。\n" +
+                    "词会进本单词本，已有词自动跳过；Cookie 只存在本机，不进备份。"
+            )
+            .setView(container)
+            .setPositiveButton("保存并同步") { _, _ ->
+                val cookie = input.text.toString().trim()
+                if (cookie.isBlank()) {
+                    Toast.makeText(this, "Cookie 为空，先复制网页 Cookie", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                Prefs.setBbdcCookie(this, cookie)
+                runSync(cookie)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun runSync(cookie: String) {
+        syncing = true
+        render()
+        Thread {
+            val report = try {
+                BubeiSyncer.sync(cookie)
+            } catch (e: Exception) {
+                BubeiSyncer.Report(0, 0, 0, e.message ?: "同步异常")
+            }
+            main.post {
+                syncing = false
+                val msg = when {
+                    !report.ok -> "同步失败：" + report.error
+                    report.added > 0 -> "同步完成：新增 ${report.added} 个，已有 ${report.skippedExisting} 个，共拉到 ${report.totalFetched} 个"
+                    else -> "没有新词：共 ${report.totalFetched} 个词都已在单词本里"
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                LogStore.add("DICT", "网页生词本同步：" + msg)
                 reload()
             }
         }.start()
