@@ -317,14 +317,19 @@ class SettingsActivity : AppCompatActivity() {
 
         sw.isChecked = Prefs.vlmOn(this)
         etBase.setText(Prefs.vlmBase(this))
-        etKey.setText(Prefs.vlmKey(this))
+        // Key 只显示用户自己存的那把；留空表示用出厂内置 Key（v3.21）
+        etKey.setText(Prefs.vlmKeyStored(this))
         etModel.setText(Prefs.vlmModel(this))
 
+        fun usingBuiltInKey() = Prefs.vlmKeyStored(this).isBlank() && BuildConfig.VLM_KEY.isNotBlank()
+
         fun render() {
-            val complete = etKey.text.toString().isNotBlank() &&
+            val complete = Prefs.vlmKey(this).isNotBlank() &&
                 etModel.text.toString().isNotBlank() && etBase.text.toString().isNotBlank()
             tv.text = when {
                 !Prefs.vlmOn(this) -> "未开启：图片识别走本地离线引擎（ML Kit + Tesseract）"
+                complete && usingBuiltInKey() ->
+                    "已开启（出厂内置 Key）：图片识别先走云端 VLM，失败 / 返回空自动回落离线引擎"
                 complete -> "已开启：图片识别先走云端 VLM，失败 / 返回空自动回落离线引擎"
                 else -> "已勾选但信息不全：补全接口地址 / Key / 模型名后才会走云端"
             }

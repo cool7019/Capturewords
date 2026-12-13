@@ -3,6 +3,17 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+// v3.21：出厂 VLM 配置从 local.properties 读（该文件已被 .gitignore 忽略，Key 不进公开仓库）。
+// 没配就留空，App 里仍旧由用户在设置页自己填。
+def localProps = new Properties()
+def localPropsFile = rootProject.file('local.properties')
+if (localPropsFile.exists()) {
+    localPropsFile.withInputStream { localProps.load(it) }
+}
+def vlmKey = (localProps.getProperty('cuoci.vlm.key') ?: '').trim()
+def vlmBase = (localProps.getProperty('cuoci.vlm.base') ?: 'https://tokenhub.tencentmaas.com/v1').trim()
+def vlmModel = (localProps.getProperty('cuoci.vlm.model') ?: 'hy-vision-2.0-instruct').trim()
+
 android {
     compileSdk 31
 
@@ -10,8 +21,13 @@ android {
         applicationId "com.shilin.cuoci"
         minSdk 30
         targetSdk 31
-        versionCode 47
-        versionName "3.20"
+        versionCode 48
+        versionName "3.21"
+
+        // 出厂 VLM（图片识别）默认值：Key 只在本地 local.properties 里，源码/仓库不含明文
+        buildConfigField "String", "VLM_KEY", "\"" + vlmKey.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+        buildConfigField "String", "VLM_BASE", "\"" + vlmBase + "\""
+        buildConfigField "String", "VLM_MODEL", "\"" + vlmModel + "\""
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         // 只打 ARM 架构（手机都是 ARM），x86/x86_64 原生库不进包，压体积

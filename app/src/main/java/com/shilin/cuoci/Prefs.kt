@@ -72,26 +72,46 @@ object Prefs {
 
     // ---------- 图片识别 · 云端 VLM（视觉大模型转写）----------
     // 配好 Key 后图片识别先走云端 VLM；没开 / 没 Key / 请求失败 / 返回空，自动回落本地离线引擎。
-    fun vlmOn(ctx: Context): Boolean = sp(ctx).getBoolean("vlm_on", false)
+    //
+    // v3.21 出厂内置：Key / 地址 / 模型从 local.properties 读进 BuildConfig（仓库里没有明文 Key）。
+    // 用户自己没填过时就用出厂值；填过（哪怕是清空后保存空串）就以用户存的为准。
+    fun vlmOn(ctx: Context): Boolean {
+        val s = sp(ctx)
+        if (s.contains("vlm_on")) return s.getBoolean("vlm_on", false)
+        // 没动过开关：出厂带 Key 就默认开着，否则默认关（只走离线引擎）
+        return BuildConfig.VLM_KEY.isNotBlank()
+    }
 
     fun setVlmOn(ctx: Context, on: Boolean) {
         sp(ctx).edit().putBoolean("vlm_on", on).apply()
     }
 
-    fun vlmKey(ctx: Context): String = sp(ctx).getString("vlm_key", "") ?: ""
+    /** 用户自己存过的 Key（不含出厂内置），备份导出用这个，避免把内置 Key 写进备份文件 */
+    fun vlmKeyStored(ctx: Context): String = sp(ctx).getString("vlm_key", "") ?: ""
+
+    fun vlmKey(ctx: Context): String {
+        val k = vlmKeyStored(ctx)
+        return if (k.isNotBlank()) k else BuildConfig.VLM_KEY
+    }
 
     fun setVlmKey(ctx: Context, k: String) {
         sp(ctx).edit().putString("vlm_key", k.trim()).apply()
     }
 
     /** 只填到 /v1 这一级，App 自己补 /chat/completions */
-    fun vlmBase(ctx: Context): String = sp(ctx).getString("vlm_base", "") ?: ""
+    fun vlmBase(ctx: Context): String {
+        val b = sp(ctx).getString("vlm_base", "") ?: ""
+        return if (b.isNotBlank()) b else BuildConfig.VLM_BASE
+    }
 
     fun setVlmBase(ctx: Context, u: String) {
         sp(ctx).edit().putString("vlm_base", u.trim()).apply()
     }
 
-    fun vlmModel(ctx: Context): String = sp(ctx).getString("vlm_model", "") ?: ""
+    fun vlmModel(ctx: Context): String {
+        val m = sp(ctx).getString("vlm_model", "") ?: ""
+        return if (m.isNotBlank()) m else BuildConfig.VLM_MODEL
+    }
 
     fun setVlmModel(ctx: Context, m: String) {
         sp(ctx).edit().putString("vlm_model", m.trim()).apply()
@@ -403,7 +423,7 @@ object Prefs {
         o.put("autoFallback", autoFallback(ctx))
 
         o.put("vlmOn", vlmOn(ctx))
-        o.put("vlmKey", vlmKey(ctx))
+        o.put("vlmKey", vlmKeyStored(ctx))
         o.put("vlmBase", vlmBase(ctx))
         o.put("vlmModel", vlmModel(ctx))
 

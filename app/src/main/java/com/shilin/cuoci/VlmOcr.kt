@@ -26,29 +26,55 @@ object VlmOcr {
     private const val MAX_SIDE = 1600
     private const val JPEG_QUALITY = 80
 
+    /** 主模型不可用（没开通 / 名字写错 / 4xx）时自动换这个再试一次（较慢但稳）。 */
+    private const val FALLBACK_MODEL = "hunyuan-t1-vision-20250916"
+
     private val PROMPT =
         "逐字转写这张图片里的全部文字，按原图行顺序输出，保留换行。" +
-            "不要翻译、不要解释、不要补全题目、不要加序号或额外说明；" +
-            "如果是单词表，每行一个词；如果是试卷，保留题干、选项、题号的原始顺序。"
+            "不要翻译、不要解释、不要补全题目、不要加额外说明。" +
+            "如果是单词表，每行一个词；如果是试卷，保留题号（如 47.）、题干和 A/B/C/D 选项的原始顺序，一个选项一行。"
 
     /** 是否具备走云端识别的条件：开关打开且 Key 已填。 */
     fun available(ctx: Context): Boolean =
         Prefs.vlmOn(ctx) && Prefs.vlmKey(ctx).isNotBlank()
 
+    /** 带着 HTTP 状态码的失败，便于判断「换个模型再试」还是「Key / 网络问题直接回落」。 */
+    private class VlmHttp(val code: Int, msg: String) : RuntimeException(msg)
+
     /**
      * 识别一张位图，返回转写文本；任何问题都抛 [RuntimeException]，由上层回落离线引擎。
      * 调用方必须在后台线程调用。
+     *
+     * v3.21：主模型报「模型不存在 / 没开通」这类 4xx 时，自动换 [FALLBACK_MODEL] 再试一次，
+     * 少一次「云端明明能用却因为名字写错整张图回落离线」的损失。
      */
     fun recognize(ctx: Context, bitmap: Bitmap): String {
         val key = Prefs.vlmKey(ctx)
         val model = Prefs.vlmModel(ctx).trim()
         if (key.isBlank()) throw RuntimeException("还没填 VLM API Key")
-        if (model.isBlank()) throw RuntimeException("还没填 VLM 模型名（如 gpt-4o-mini / qwen-vl-max）")
+        if (model.isBlank()) throw RuntimeException("还没填 VLM 模型名（如 hy-vision-2.0-instruct）")
         val url = chatUrl(Prefs.vlmBase(ctx))
         if (url.isBlank()) throw RuntimeException("还没填 VLM 接口地址（到 /v1 这一级）")
 
         val dataUrl = "data:image/jpeg;base64," + encodeJpeg(bitmap)
 
+        try {
+            return call(url, key, model, dataUrl)
+        } catch (e: VlmHttp) {
+            // 400 模型名不存在 / 402 该模型没开通 / 404 服务不存在：换模型有意义
+            // 401 / 403 是 Key 的问题，换模型没用，直接回落离线引擎
+            val swap = e.code == 400 || e.code == 402 || e.code == 404
+            if (!swap || model == FALLBACK_MODEL) throw RuntimeException(e.message ?: "请求失败")
+            LogStore.add("VLM", "主模型 $model 失败（HTTP " + e.code + "），改用 $FALLBACK_MODEL 重试")
+            try {
+                return call(url, key, FALLBACK_MODEL, dataUrl)
+            } catch (e2: VlmHttp) {
+                throw RuntimeException(e2.message ?: "请求失败")
+            }
+        }
+    }
+
+    private fun call(url: String, key: String, model: String, dataUrl: String): String {
         val body = JSONObject()
         body.put("model", model)
         body.put("stream", false)
@@ -88,7 +114,7 @@ object VlmOcr {
             throw RuntimeException("网络连不上：" + (e.message ?: "请求失败"))
         }
 
-        if (code !in 200..299) throw RuntimeException(describeError(code, text))
+        if (code !in 200..299) throw VlmHttp(code, describeError(code, text))
 
         val root = JSONObject(text)
         val choices = root.optJSONArray("choices")
