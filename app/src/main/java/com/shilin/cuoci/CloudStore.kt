@@ -454,6 +454,140 @@ object CloudStore {
         }
     }
 
+    // ==================== 自检（v3.22）====================
+
+    /** HTTP 探测结果：code = -1 表示根本没拿到响应，err 里放原因 */
+    private class Probe(val code: Int, val body: String, val err: String)
+
+    private fun probeGet(url: String, key: String): Probe {
+        return try {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 8000
+            conn.readTimeout = 12000
+            conn.setRequestProperty("X-API-Key", key)
+            conn.setRequestProperty("User-Agent", "Cuoci/3.3 (Android)")
+            try {
+                val code = conn.responseCode
+                val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader()?.use { it.readText() } ?: ""
+                Probe(code, text, "")
+            } finally {
+                conn.disconnect()
+            }
+        } catch (e: Exception) {
+            Probe(-1, "", e.javaClass.simpleName + " " + (e.message ?: ""))
+        }
+    }
+
+    /**
+     * 完整自检：返回多行报告，第一行以 ✅ / ❌ 开头，方便调用方判断成败。
+     * 每一步都不抛异常，失败也把「卡在哪一层、为什么」写清楚。
+     */
+    fun diagnose(ctx: Context): String {
+        val sb = StringBuilder()
+        val raw = Prefs.cloudBase(ctx)
+        val key = Prefs.cloudKey(ctx).trim()
+
+        // ① 地址
+        if (raw.isBlank()) {
+            return "❌ ① 服务器地址是空的\n→ 在设置里填，例如 http://100.108.56.119:8080（只填到端口）"
+        }
+        val ep = CloudDiag.parse(raw)
+            ?: return "❌ ① 地址解析失败：" + raw + "\n→ 正确格式是 http://IP:端口，不要带 /api/files 这类接口路径"
+        sb.append("① 地址 ").append(raw.trim()).append(" → ").append(ep.scheme).append("://")
+            .append(ep.host).append(':').append(ep.port).append('\n')
+        if (!raw.trim().startsWith("http", true)) {
+            sb.append("   · 没写 http:// ，已按 http 处理\n")
+        }
+        if (ep.path.isNotEmpty()) {
+            sb.append("   · 地址里带了路径 “").append(ep.path).append("”，已忽略（只填到端口就行）\n")
+        }
+        val kind = CloudDiag.netKind(ep.host)
+        sb.append("   · 网络类型：").append(CloudDiag.netKindLabel(kind)).append('\n')
+
+        // ② Key
+        sb.append("② API Key：").append(CloudDiag.keyMask(key))
+            .append(if (key.isEmpty()) " → 没填，服务器会回 401\n" else "\n")
+
+        // ③ TCP
+        val tcpErr = CloudDiag.tcpProbe(ep.host, ep.port)
+        if (tcpErr != null) {
+            sb.append("③ TCP ").append(ep.host).append(':').append(ep.port).append(" → 不通\n")
+            sb.append("   · ").append(tcpErr).append('\n')
+            sb.append("   · ").append(CloudDiag.netKindHint(kind)).append('\n')
+            sb.append("④ HTTP 未执行（端口都没连上）\n")
+            sb.append("❌ 卡在 TCP 这一层：地址和端口在网络上不可达，跟 App 配置、Key 都无关")
+            val out = sb.toString()
+            LogStore.add("CLOUD", "自检：TCP 不通 " + ep.host + ":" + ep.port + " —— " + tcpErr)
+            Prefs.setCloudLastError(ctx, "自检 TCP 不通：" + tcpErr)
+            return out
+        }
+        sb.append("③ TCP ").append(ep.host).append(':').append(ep.port).append(" → 通\n")
+
+        // ④ HTTP
+        val p = probeGet(ep.origin() + "/api/usage", key)
+        if (p.code < 0) {
+            sb.append("④ HTTP GET /api/usage → 没有响应\n   · ").append(p.err).append('\n')
+            sb.append("   · 端口通但 HTTP 不通：可能连到了别的程序（不是这套存储服务），或服务在握手时崩了\n")
+            sb.append("❌ 卡在 HTTP 这一层")
+            val out = sb.toString()
+            LogStore.add("CLOUD", "自检：HTTP 无响应 " + ep.origin() + " —— " + p.err)
+            Prefs.setCloudLastError(ctx, "自检 HTTP 无响应：" + p.err)
+            return out
+        }
+        sb.append("④ HTTP GET /api/usage → ").append(p.code).append('\n')
+        val bodyHead = p.body.trim().replace("\n", " ").take(100)
+
+        val verdict: String
+        when {
+            p.code == 200 -> {
+                val obj = try {
+                    JSONObject(p.body)
+                } catch (e: Exception) {
+                    null
+                }
+                if (obj == null) {
+                    verdict = "❌ 状态 200 但返回的不是 JSON：「" + bodyHead +
+                        "」\n→ 多半是路由器/网关/运营商插了个页面（认证页、广告页），不是你的存储服务"
+                } else {
+                    val used = obj.optLong("used", obj.optLong("used_bytes", -1))
+                    val total = obj.optLong("total", obj.optLong("total_bytes", -1))
+                    verdict = "✅ 通了 · 服务正常" + (
+                        if (used >= 0 && total > 0) "（已用 " + human(used) + " / " + human(total) + "）" else ""
+                        )
+                }
+            }
+            p.code == 401 || p.code == 403 ->
+                verdict = "❌ 服务连得上，但 Key 不被接受（HTTP " + p.code + "）" +
+                    "\n→ 手机里填的 Key 和服务器 config.json 里的不一致；区分大小写，别带空格/换行" +
+                    (if (bodyHead.isNotEmpty()) "\n→ 服务器原话：" + bodyHead else "")
+            p.code == 404 ->
+                verdict = "❌ 服务连得上，但这个地址上没有 /api/usage（HTTP 404）" +
+                    "\n→ 这个端口跑的不是错词捕手这套存储服务，或服务挂在子路径下（例如 /cuoci）" +
+                    (if (bodyHead.isNotEmpty()) "\n→ 服务器原话：" + bodyHead else "")
+            p.code == 502 || p.code == 503 || p.code == 504 ->
+                verdict = "❌ 前面的反向代理连不上后端（HTTP " + p.code + "）" +
+                    "\n→ 代理起来了但存储服务没起，去服务器看服务进程和端口"
+            p.code in 500..599 ->
+                verdict = "❌ 服务端自己报错（HTTP " + p.code + "）" +
+                    (if (bodyHead.isNotEmpty()) "\n→ 服务器原话：" + bodyHead else "")
+            else ->
+                verdict = "❌ 异常状态码 HTTP " + p.code +
+                    (if (bodyHead.isNotEmpty()) "\n→ 响应：" + bodyHead else "")
+        }
+        sb.append(verdict)
+        val out = sb.toString()
+        if (verdict.startsWith("✅")) {
+            LogStore.add("CLOUD", "自检通过 " + ep.origin())
+            Prefs.setCloudLastError(ctx, "")
+        } else {
+            LogStore.add("CLOUD", "自检失败：" + verdict.substringBefore('\n'))
+            Prefs.setCloudLastError(ctx, "自检：" + verdict.substringBefore('\n').removePrefix("❌ "))
+        }
+        return out
+    }
+
     fun human(b: Long): String = when {
         b >= 1L shl 30 -> String.format("%.2f GB", b / 1073741824.0)
         b >= 1L shl 20 -> String.format("%.1f MB", b / 1048576.0)

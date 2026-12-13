@@ -1,5 +1,7 @@
 package com.shilin.cuoci
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -11,6 +13,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -379,36 +382,24 @@ class SettingsActivity : AppCompatActivity() {
             saveCloud(showToast = true)
             val btn = findViewById<Button>(R.id.btnCloudSave)
             btn.isEnabled = false
-            btn.text = "测试中…"
+            btn.text = "自检中…"
             Thread {
-                var ok: String? = null
-                var err: String? = null
+                var report: String
                 try {
-                    ok = CloudStore.testConnection(this)
+                    report = CloudStore.diagnose(this)
                 } catch (e: Exception) {
-                    err = e.message ?: "未知错误"
+                    report = "❌ 自检本身出错：" + e.javaClass.simpleName + " " + (e.message ?: "")
                 }
                 runOnUiThread {
                     btn.isEnabled = true
                     btn.text = "保存并测试"
-                    if (err == null) {
-                        Toast.makeText(this, "✅ " + ok, Toast.LENGTH_LONG).show()
-                        // 通了就把开关顺手打开，省得用户再点一次
+                    showSelfCheck(report)
+                    // 通了就把开关顺手打开，省得用户再点一次
+                    if (report.startsWith("✅")) {
                         if (!Prefs.cloudEnabled(this)) {
                             Prefs.setCloudEnabled(this, true)
                             cb.isChecked = true
                         }
-                    } else {
-                        AlertDialog.Builder(this)
-                            .setTitle("连不上存储服务")
-                            .setMessage(
-                                err + "\n\n排查顺序：\n" +
-                                    "1. 服务器地址是不是填到端口那一级（http://IP:8080），末尾不要带 /api\n" +
-                                    "2. 手机和服务器是否在同一网络（这个地址是 100.x 网段，属于 Tailscale 虚拟局域网，手机要装 Tailscale 并登录同一账号）\n" +
-                                    "3. API Key 是否一致"
-                            )
-                            .setPositiveButton("好", null)
-                            .show()
                     }
                     renderCloud()
                 }
@@ -454,6 +445,29 @@ class SettingsActivity : AppCompatActivity() {
         sb.append("\n目录：").append(Prefs.cloudPrefix(this))
         tv.text = sb.toString()
         tv.setTextColor(if (err.isEmpty()) 0xFF1B7F28.toInt() else 0xFFB3261E.toInt())
+    }
+
+    /** 自检报告：可滚动、可复制，用户直接发我就能定位 */
+    private fun showSelfCheck(report: String) {
+        val title = if (report.startsWith("✅")) "云存储自检：通过" else "云存储自检：没通"
+        val box = ScrollView(this)
+        val tv = TextView(this)
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        tv.setPadding(pad, pad, pad, pad)
+        tv.textSize = 13f
+        tv.setTextIsSelectable(true)
+        tv.text = report
+        box.addView(tv)
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(box)
+            .setPositiveButton("复制报告") { _, _ ->
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("云存储自检", report))
+                Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("关闭", null)
+            .show()
     }
 
     private fun timeAgo(t: Long): String {
