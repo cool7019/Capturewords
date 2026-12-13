@@ -87,6 +87,10 @@ class HomeFragment : Fragment() {
         view.findViewById<LinearLayout>(R.id.statsBar).setOnClickListener {
             startActivity(Intent(requireContext(), StatisticsActivity::class.java))
         }
+        // v3.23：单词本独立页——第三格直接点进去，不用再翻抽屉菜单
+        view.findViewById<LinearLayout>(R.id.cellDict).setOnClickListener {
+            startActivity(Intent(requireContext(), WordBookActivity::class.java))
+        }
         view.findViewById<LinearLayout>(R.id.statusChip).setOnClickListener {
             startActivity(Intent(requireContext(), SettingsActivity::class.java))
         }

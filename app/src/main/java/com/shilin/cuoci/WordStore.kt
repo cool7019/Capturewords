@@ -88,6 +88,35 @@ object WordStore {
         }
     }
 
+    /**
+     * 原地补全音标 / 释义（v3.23，单词本页用）。
+     * 只填空着的字段，不新增记录、不改加入时间与来源，所以按天分组的口径和备份结构都不变。
+     * 返回是否真的改到了东西。
+     */
+    @Synchronized
+    fun updateMeta(word: String, phonetic: String, meaning: String): Boolean {
+        val w = word.trim()
+        if (w.isEmpty()) return false
+        var changed = false
+        for ((_, list) in data) {
+            for (i in list.indices) {
+                val r = list[i]
+                if (!r.word.equals(w, ignoreCase = true)) continue
+                val newPh = if (r.phonetic.isBlank()) phonetic.trim() else r.phonetic
+                val newMe = if (r.meaning.isBlank()) meaning.trim() else r.meaning
+                if (newPh != r.phonetic || newMe != r.meaning) {
+                    list[i] = Rec(r.word, r.reason, r.time, newPh, newMe)
+                    changed = true
+                }
+            }
+        }
+        if (changed) {
+            save()
+            statCache = null
+        }
+        return changed
+    }
+
     @Synchronized
     fun today(): List<Rec> = data[todayKey()]?.toList() ?: emptyList()
 

@@ -262,6 +262,19 @@ object Prefs {
         sp(ctx).edit().putLong("cloud_last_pull", t).apply()
     }
 
+    // ---------- 单词本独立页（v3.23）----------
+    fun wordBookRange(ctx: Context): Int = sp(ctx).getInt("wb_range", 0)
+
+    fun setWordBookRange(ctx: Context, v: Int) {
+        sp(ctx).edit().putInt("wb_range", v).apply()
+    }
+
+    fun wordBookGrouped(ctx: Context): Boolean = sp(ctx).getBoolean("wb_grouped", true)
+
+    fun setWordBookGrouped(ctx: Context, on: Boolean) {
+        sp(ctx).edit().putBoolean("wb_grouped", on).apply()
+    }
+
     // ---------- 单词本导入（v3.4）----------
     // 记上次导入的日期与词表，供「撤销上次导入」用；最多留 5000 个词，避免 prefs 过大
     fun lastImportDay(ctx: Context): String = sp(ctx).getString("imp_day", "") ?: ""
@@ -479,6 +492,10 @@ object Prefs {
         putStr("cloudBase", "cloud_base")
         putStr("cloudKey", "cloud_key")
         putStr("cloudPrefix", "cloud_prefix")
+
+        // 单词本独立页（v3.23）：记得上次选的档位和分组方式
+        putInt("wordBookRange", "wb_range")
+        putBool("wordBookGrouped", "wb_grouped")
 
         putBool("favCapture", "fav_capture")
         putInt("senseTotal", "sense_total")

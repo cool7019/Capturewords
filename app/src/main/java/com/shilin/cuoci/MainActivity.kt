@@ -53,6 +53,7 @@ class MainActivity : AppCompatActivity() {
             when (item.itemId) {
                 R.id.menu_skin -> showSkinPicker()
                 R.id.menu_stats -> startActivity(Intent(this, StatisticsActivity::class.java))
+                R.id.menu_wordbook -> startActivity(Intent(this, WordBookActivity::class.java))
                 R.id.menu_import_words -> startActivity(Intent(this, ImportWordsActivity::class.java))
                 R.id.menu_sentences -> startActivity(Intent(this, SentenceActivity::class.java))
                 R.id.menu_sense -> startActivity(Intent(this, SenseDrillActivity::class.java))

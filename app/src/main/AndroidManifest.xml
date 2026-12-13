@@ -131,6 +131,13 @@
             android:theme="@style/Theme.CaptureWords.Sub" />
 
         <activity
+            android:name=".WordBookActivity"
+            android:exported="false"
+            android:label="单词本"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.CaptureWords.Sub" />
+
+        <activity
             android:name=".StatisticsActivity"
             android:exported="false"
             android:label="错词统计"
