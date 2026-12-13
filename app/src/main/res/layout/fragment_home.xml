@@ -38,6 +38,16 @@
             android:textSize="12sp" />
     </LinearLayout>
 
+    <!-- v3.19：状态条下面那行补充说明，只在断开 / 休眠过 / 没开时才出现 -->
+    <TextView
+        android:id="@+id/tvHealth"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:lineSpacingExtra="2dp"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
     <LinearLayout
         android:id="@+id/petCard"
         android:layout_width="match_parent"

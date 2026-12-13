@@ -22,6 +22,7 @@ import androidx.fragment.app.Fragment
 class HomeFragment : Fragment() {
 
     private var tvStatus: TextView? = null
+    private var tvHealth: TextView? = null
     private var statusDot: View? = null
     private var tvToday: TextView? = null
     private var tvStatTotal: TextView? = null
@@ -63,6 +64,7 @@ class HomeFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         tvStatus = view.findViewById(R.id.tvStatus)
+        tvHealth = view.findViewById(R.id.tvHealth)
         statusDot = view.findViewById(R.id.statusDot)
         tvToday = view.findViewById(R.id.tvToday)
         tvStatTotal = view.findViewById(R.id.tvStatTotal)
@@ -231,14 +233,33 @@ class HomeFragment : Fragment() {
 
     private fun refresh() {
         val status = tvStatus ?: return
-        if (isServiceEnabled()) {
-            status.text = "正在监听「不背单词」"
-            status.setTextColor(SkinManager.textSub(requireContext()))
-            statusDot?.background?.setTint(0xFF17864A.toInt())
-        } else {
-            status.text = "无障碍服务未开启，点这里去打开"
-            status.setTextColor(0xFFC0392B.toInt())
-            statusDot?.background?.setTint(0xFFC0392B.toInt())
+        // v3.19：三态。以前只看无障碍开关，开关开着但服务被系统解绑时仍然显示绿色，看不出问题。
+        val ctx = requireContext()
+        when (ServiceHealth.state(ctx)) {
+            ServiceHealth.OK -> {
+                status.text = "正在监听「不背单词」"
+                status.setTextColor(SkinManager.textSub(ctx))
+                statusDot?.background?.setTint(0xFF17864A.toInt())
+            }
+            ServiceHealth.DEAD -> {
+                status.text = "监听已断开，点这里重新连接"
+                status.setTextColor(0xFFC0392B.toInt())
+                statusDot?.background?.setTint(0xFFC0392B.toInt())
+            }
+            else -> {
+                status.text = "无障碍服务未开启，点这里去打开"
+                status.setTextColor(0xFFC0392B.toInt())
+                statusDot?.background?.setTint(0xFFC0392B.toInt())
+            }
+        }
+
+        // 补充说明：断开时间/原因、最近休眠停顿。没有内容就整行隐藏，不占版面。
+        val detail = ServiceHealth.detail(ctx)
+        tvHealth?.text = detail
+        tvHealth?.visibility = if (detail.isEmpty()) View.GONE else View.VISIBLE
+        if (detail.isNotEmpty()) {
+            val warn = ServiceHealth.state(ctx) != ServiceHealth.OK
+            tvHealth?.setTextColor(if (warn) 0xFFC0392B.toInt() else 0xFFB26A00.toInt())
         }
 
         val list = WordStore.today()
@@ -484,11 +505,7 @@ class HomeFragment : Fragment() {
 
     private fun isServiceEnabled(): Boolean {
         val ctx = context ?: return false
-        val flat = Settings.Secure.getString(
-            ctx.contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ) ?: return false
-        return flat.split(':').any { it.contains("CuociAccessibilityService") }
+        return ServiceHealth.enabled(ctx)
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()

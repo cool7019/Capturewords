@@ -22,6 +22,7 @@ import java.nio.charset.CodingErrorAction
 class SettingsActivity : AppCompatActivity() {
 
     private lateinit var tvDerive: TextView
+    private lateinit var tvService: TextView
 
     private lateinit var etKey: EditText
     private lateinit var etModel: EditText
@@ -45,7 +46,7 @@ class SettingsActivity : AppCompatActivity() {
         setContentView(R.layout.activity_settings)
         title = "设置"
 
-        val tvState = findViewById<TextView>(R.id.tvServiceState)
+        tvService = findViewById(R.id.tvServiceState)
         tvDerive = findViewById(R.id.tvDeriveState)
 
         DeriveBank.init(this)
@@ -106,9 +107,7 @@ class SettingsActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnResetPet).setOnClickListener { confirmResetPet() }
 
         setupAi()
-
-        tvState.text = if (isServiceEnabled()) "✅ 无障碍服务：已开启" else "❌ 无障碍服务：未开启"
-        tvState.setTextColor(if (isServiceEnabled()) 0xFF1B7F28.toInt() else 0xFFB3261E.toInt())
+        renderServiceState()
 
         findViewById<Button>(R.id.btnOpenA11y).setOnClickListener {
             try {
@@ -538,12 +537,57 @@ class SettingsActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun isServiceEnabled(): Boolean {
-        val flat = Settings.Secure.getString(
-            contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ) ?: return false
-        return flat.split(':').any { it.contains("CuociAccessibilityService") }
+    /**
+     * v3.19 三态显示：未开启 / 已连接 / 已断开。
+     * 「开关开着」不等于「在跑」，断开时要写清时间、原因和怎么修，否则用户只能看着一个绿点发愣。
+     */
+    private fun renderServiceState() {
+        if (!::tvService.isInitialized) return
+        val sb = StringBuilder()
+        when (ServiceHealth.state(this)) {
+            ServiceHealth.OK -> {
+                sb.append("✅ 无障碍服务：已连接，正在监听")
+                if (lastEventFresh()) sb.append("（最近有事件）")
+                tvService.setTextColor(0xFF1B7F28.toInt())
+            }
+            ServiceHealth.DEAD -> {
+                sb.append("⚠ 无障碍服务：开关是开的，但服务没绑上")
+                tvService.setTextColor(0xFFB3261E.toInt())
+            }
+            else -> {
+                sb.append("❌ 无障碍服务：未开启")
+                tvService.setTextColor(0xFFB3261E.toInt())
+            }
+        }
+        val at = Prefs.svcUnbindAt(this)
+        if (ServiceHealth.state(this) != ServiceHealth.OK && at > 0) {
+            sb.append("\n上次断开：")
+                .append(java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(at)))
+                .append("（").append(ServiceHealth.deadHint(Prefs.svcUnbindReason(this))).append("）")
+        }
+        val sleepAt = Prefs.svcSleepAt(this)
+        val sleepMs = Prefs.svcSleepMs(this)
+        if (ServiceHealth.state(this) == ServiceHealth.OK && sleepAt > 0 &&
+            sleepMs >= 3 * 60 * 1000L && System.currentTimeMillis() - sleepAt < 12 * 3600 * 1000L
+        ) {
+            sb.append("\n最近一次停顿：")
+                .append(ServiceHealth.durationLabel(sleepMs))
+                .append("（")
+                .append(if (Prefs.svcSleepKind(this) == "sleep") "设备休眠" else "进程被冻结")
+                .append("），已经记进调试日志")
+        }
+        tvService.text = sb.toString()
+    }
+
+    private fun lastEventFresh(): Boolean {
+        val at = CuociAccessibilityService.lastEventAt
+        return at > 0 && System.currentTimeMillis() - at < 10 * 60 * 1000L
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 从系统无障碍设置页返回时立刻刷新，不用退出去再进
+        renderServiceState()
     }
 
     // ---------- 本地派生词库关于 ----------

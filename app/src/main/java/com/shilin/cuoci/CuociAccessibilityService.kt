@@ -33,6 +33,18 @@ class CuociAccessibilityService : AccessibilityService() {
         @Volatile
         var instance: CuociAccessibilityService? = null
             private set
+
+        /** 心跳间隔：20 秒。它同时也是「停顿检测」的基准 */
+        private const val BEAT_MS = 20000L
+
+        /** 最近一次收到「不背单词」事件的墙钟时间（跨进程可读，供外部判断是否在正常工作） */
+        @Volatile
+        var lastEventAt: Long = 0L
+            private set
+
+        @Volatile
+        var boundAt: Long = 0L
+            private set
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -44,13 +56,43 @@ class CuociAccessibilityService : AccessibilityService() {
             mainHandler.postDelayed(this, 350L)
         }
     }
+    private var lastElapsed = 0L
+    private var lastUptime = 0L
+
     private val heartbeat = object : Runnable {
         override fun run() {
+            val el = SystemClock.elapsedRealtime()
+            val up = SystemClock.uptimeMillis()
+
+            // v3.19 停顿检测：
+            //  - elapsedRealtime 把「设备睡过去」的时间也算上，uptimeMillis 不算；
+            //    两者差值 ≈ 真休眠时长。
+            //  - uptimeMillis 自己多出来的部分 ≈ 进程被系统冻结（Handler 排不上队）。
+            // 这两种都是「界面上什么都没发生」的原因，以前只表现为「突然不记词」。
+            if (lastElapsed > 0L) {
+                val gapEl = el - lastElapsed
+                val gapUp = up - lastUptime
+                val sleptMs = (gapEl - gapUp).coerceAtLeast(0L)
+                val frozeMs = gapUp - BEAT_MS
+                val slept = ServiceHealth.sleepLabel(sleptMs)
+                if (slept != null) {
+                    LogStore.add("SLEEP", "设备休眠 " + slept + "（这段时间系统不派发无障碍事件）")
+                    ServiceHealth.noteSleep(this@CuociAccessibilityService, sleptMs, "sleep")
+                }
+                val froze = ServiceHealth.sleepLabel(frozeMs)
+                if (froze != null) {
+                    LogStore.add("SLEEP", "进程被冻结 " + froze + "（后台被系统挂起）")
+                    ServiceHealth.noteSleep(this@CuociAccessibilityService, frozeMs, "freeze")
+                }
+            }
+            lastElapsed = el
+            lastUptime = up
+
             android.util.Log.i("Cuoci", "[HB] 服务存活 事件 " + eventCount + " 条 / 轮询 " + pollCount + " 次")
             eventCount = 0
             pollCount = 0
             checkpointUsage()
-            mainHandler.postDelayed(this, 20000L)
+            mainHandler.postDelayed(this, BEAT_MS)
         }
     }
 
@@ -82,9 +124,15 @@ class CuociAccessibilityService : AccessibilityService() {
         UsageStore.init(this)
         PetStore.init(this)
         LogStore.add("SVC", "无障碍服务已连接")
+        boundAt = System.currentTimeMillis()
+        ServiceHealth.noteBind(this)
+        Notifier.clear(this)
         KeeperService.start(this)
+        // 重置停顿检测的基准，避免把「上次运行残留的时间」算成一次休眠
+        lastElapsed = SystemClock.elapsedRealtime()
+        lastUptime = SystemClock.uptimeMillis()
         mainHandler.removeCallbacks(heartbeat)
-        mainHandler.postDelayed(heartbeat, 60000L)
+        mainHandler.postDelayed(heartbeat, BEAT_MS)
         mainHandler.removeCallbacks(pollRunnable)
         mainHandler.postDelayed(pollRunnable, 800L)
     }
@@ -95,6 +143,7 @@ class CuociAccessibilityService : AccessibilityService() {
         if (pkg != TARGET_PKG) return
         eventCount++
         lastTargetAt = SystemClock.uptimeMillis()
+        lastEventAt = System.currentTimeMillis()
         try {
             val texts = ArrayList<String>()
             event.text?.forEach { s -> if (s != null && s.isNotEmpty()) texts.add(s.toString()) }
@@ -796,6 +845,7 @@ class CuociAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         LogStore.add("SVC", "服务已断开（系统关闭了无障碍开关？）")
+        ServiceHealth.noteUnbind(this, "onUnbind：无障碍开关被关闭，或被系统解绑")
         if (harvesting) finishHarvest("服务被断开，先停下")
         flushUsage()
         mainHandler.removeCallbacks(pollRunnable)
@@ -805,6 +855,9 @@ class CuociAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        if (instance === this) {
+            ServiceHealth.noteUnbind(this, "onDestroy：进程被销毁")
+        }
         flushUsage()
         stopHarvestRunnable()
         mainHandler.removeCallbacks(checkRunnable)

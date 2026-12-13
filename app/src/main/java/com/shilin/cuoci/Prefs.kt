@@ -346,6 +346,42 @@ object Prefs {
         return toRemove.size
     }
 
+    // ---------- 监听健康（v3.19）----------
+    // 只做诊断用，不进备份：换机之后旧的断开/休眠时间没有参考价值。
+    fun svcBoundAt(ctx: Context): Long = sp(ctx).getLong("svc_bound_at", 0L)
+
+    fun setSvcBoundAt(ctx: Context, t: Long) {
+        sp(ctx).edit().putLong("svc_bound_at", t).apply()
+    }
+
+    fun svcUnbindAt(ctx: Context): Long = sp(ctx).getLong("svc_unbind_at", 0L)
+
+    fun svcUnbindReason(ctx: Context): String = sp(ctx).getString("svc_unbind_reason", "") ?: ""
+
+    fun setSvcUnbind(ctx: Context, at: Long, reason: String) {
+        sp(ctx).edit().putLong("svc_unbind_at", at).putString("svc_unbind_reason", reason).apply()
+    }
+
+    fun clearSvcUnbind(ctx: Context) {
+        sp(ctx).edit().putLong("svc_unbind_at", 0L).putString("svc_unbind_reason", "").apply()
+    }
+
+    /** 最近一次主线程停顿（休眠 / 被冻结）的时刻，墙钟毫秒 */
+    fun svcSleepAt(ctx: Context): Long = sp(ctx).getLong("svc_sleep_at", 0L)
+
+    /** 那次停顿多久，毫秒；kind = "sleep"（设备真休眠）/ "freeze"（进程被冻结） */
+    fun svcSleepMs(ctx: Context): Long = sp(ctx).getLong("svc_sleep_ms", 0L)
+
+    fun svcSleepKind(ctx: Context): String = sp(ctx).getString("svc_sleep_kind", "") ?: ""
+
+    fun setSvcSleep(ctx: Context, at: Long, ms: Long, kind: String) {
+        sp(ctx).edit()
+            .putLong("svc_sleep_at", at)
+            .putLong("svc_sleep_ms", ms)
+            .putString("svc_sleep_kind", kind)
+            .apply()
+    }
+
     // ---------- 备份导出/导入（v3.10）----------
     // 外观背景、AI 服务商与各 Key、云存储配置、偏好档位都进备份；
     // 临时缓存（syn2_/der_/confuse_/sense_）、云脏标记/退避状态、撤销导入记录不导。
