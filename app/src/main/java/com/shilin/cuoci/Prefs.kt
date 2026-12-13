@@ -93,7 +93,7 @@ object Prefs {
     fun vlmKeyStored(ctx: Context): String = sp(ctx).getString("vlm_key", "") ?: ""
 
     fun vlmKey(ctx: Context): String {
-        val k = vlmKeyStored(ctx)
+        val k = vlmKeyStored(ctx).trim()
         return if (k.isNotBlank()) k else BuildConfig.VLM_KEY
     }
 
@@ -103,7 +103,7 @@ object Prefs {
 
     /** 只填到 /v1 这一级，App 自己补 /chat/completions */
     fun vlmBase(ctx: Context): String {
-        val b = sp(ctx).getString("vlm_base", "") ?: ""
+        val b = (sp(ctx).getString("vlm_base", "") ?: "").trim()
         return if (b.isNotBlank()) b else BuildConfig.VLM_BASE
     }
 
@@ -112,12 +112,19 @@ object Prefs {
     }
 
     fun vlmModel(ctx: Context): String {
-        val m = sp(ctx).getString("vlm_model", "") ?: ""
+        val m = (sp(ctx).getString("vlm_model", "") ?: "").trim()
         return if (m.isNotBlank()) m else BuildConfig.VLM_MODEL
     }
 
     fun setVlmModel(ctx: Context, m: String) {
         sp(ctx).edit().putString("vlm_model", m.trim()).apply()
+    }
+
+    /** 清空自填的 Key / 地址 / 模型名，全部回落到出厂内置（v3.32）。 */
+    fun resetVlmBuiltIn(ctx: Context) {
+        sp(ctx).edit()
+            .remove("vlm_key").remove("vlm_base").remove("vlm_model")
+            .apply()
     }
 
     fun skin(ctx: Context): Int = sp(ctx).getInt("skin", 0)

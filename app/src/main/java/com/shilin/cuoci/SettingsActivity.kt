@@ -329,11 +329,13 @@ class SettingsActivity : AppCompatActivity() {
         fun render() {
             val complete = Prefs.vlmKey(this).isNotBlank() &&
                 etModel.text.toString().isNotBlank() && etBase.text.toString().isNotBlank()
+            val stored = Prefs.vlmKeyStored(this).trim()
+            val tail = if (stored.length > 4) "…" + stored.takeLast(4) else stored
             tv.text = when {
                 !Prefs.vlmOn(this) -> "未开启：图片识别走本地离线引擎（ML Kit + Tesseract）"
                 complete && usingBuiltInKey() ->
                     "已开启（出厂内置 Key）：图片识别先走云端 VLM，失败 / 返回空自动回落离线引擎"
-                complete -> "已开启：图片识别先走云端 VLM，失败 / 返回空自动回落离线引擎"
+                complete -> "已开启（自填 Key $tail，无效可点下方「恢复出厂内置」）：先走云端，失败回落离线"
                 else -> "已勾选但信息不全：补全接口地址 / Key / 模型名后才会走云端"
             }
         }
@@ -398,6 +400,14 @@ class SettingsActivity : AppCompatActivity() {
                     }
                 }
             }.start()
+        }
+        findViewById<Button>(R.id.btnVlmResetBuiltIn).setOnClickListener {
+            Prefs.resetVlmBuiltIn(this)
+            etKey.setText("")
+            etBase.setText(BuildConfig.VLM_BASE)
+            etModel.setText(BuildConfig.VLM_MODEL)
+            Toast.makeText(this, "已清空自填 Key，恢复出厂内置配置", Toast.LENGTH_SHORT).show()
+            render()
         }
         render()
     }

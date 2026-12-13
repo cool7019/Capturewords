@@ -314,6 +314,14 @@
             android:layout_marginTop="8dp"
             android:text="测一下云端识别" />
 
+        <Button
+            android:id="@+id/btnVlmResetBuiltIn"
+            style="@style/Widget.OutlineButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="清空自填 Key，恢复出厂内置" />
+
         <TextView
             android:id="@+id/tvVlmState"
             android:layout_width="match_parent"
