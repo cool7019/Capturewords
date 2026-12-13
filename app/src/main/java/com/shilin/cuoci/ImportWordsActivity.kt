@@ -158,8 +158,20 @@ class ImportWordsActivity : AppCompatActivity() {
         btnImage.setOnClickListener { pickImage() }
         root.addView(btnImage)
 
+        // v3.26.1：自定义词书没有网页接口，改成「在不背单词里截图 → 一键识别最新截图」
+        val btnShot = Button(this)
+        btnShot.text = "识别最新截图（自定义词书用这个）"
+        btnShot.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        btnShot.setPadding(0, dp(6), 0, 0)
+        btnShot.setOnClickListener { useLatestScreenshot() }
+        root.addView(btnShot)
+
         val tvImageHint = TextView(this)
-        tvImageHint.text = "选一张清晰的词书 / 单词表 / 试卷截图或照片，离线双引擎识别（ML Kit 英文 + Tesseract 中英混排），下面走和文件导入一样的预览、去重、落盘。"
+        tvImageHint.text = "选一张清晰的词书 / 单词表 / 试卷截图或照片，离线双引擎识别（ML Kit 英文 + Tesseract 中英混排），下面走和文件导入一样的预览、去重、落盘。\n" +
+            "自定义词书（如「四级备考（陌生单词）」）网页端拿不到，就在不背单词里把那页词表截一张图，回来点「识别最新截图」。"
         tvImageHint.textSize = 12f
         tvImageHint.setTextColor(SkinManager.textTertiary(this))
         tvImageHint.setPadding(dp(2), dp(6), dp(2), 0)
@@ -402,6 +414,86 @@ class ImportWordsActivity : AppCompatActivity() {
         } catch (e: Exception) {
             toast("打不开相册：" + e.message)
         }
+    }
+
+    // ===== v3.26.1：识别手机里最新一张截图 =====
+    // 自定义词书（App 内建的）没有任何网页接口：网页只暴露默认「生词本」，
+    // /lexis/book/list 只列网页端建的书。所以走「截屏 → OCR」这条路，任意词书都覆盖。
+
+    private fun useLatestScreenshot() {
+        if (busy) return
+        if (!hasImagePermission()) {
+            requestPermissions(arrayOf(imagePermission()), REQ_PERM_IMAGE)
+            return
+        }
+        tvResult.text = "正在找最新截图…"
+        Thread {
+            val found = try {
+                latestScreenshot()
+            } catch (e: Exception) {
+                null
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (found == null) {
+                    tvResult.text = ""
+                    toast("相册里没找到截图。先在不背单词里截一张词表，再回来点这里")
+                    return@runOnUiThread
+                }
+                toast("识别到这张：" + found.second)
+                runOcr(found.first)
+            }
+        }.start()
+    }
+
+    private fun imagePermission(): String =
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            // compileSdk 31 里没有这个常量，直接写字面量
+            "android.permission.READ_MEDIA_IMAGES"
+        else
+            android.Manifest.permission.READ_EXTERNAL_STORAGE
+
+    private fun hasImagePermission(): Boolean =
+        checkSelfPermission(imagePermission()) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
+        super.onRequestPermissionsResult(code, perms, res)
+        if (code != REQ_PERM_IMAGE) return
+        if (res.isNotEmpty() && res[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            useLatestScreenshot()
+        } else {
+            toast("没给相册权限，读不到截图；也可以点上面「从图片识别单词」手动选")
+        }
+    }
+
+    /** 优先找截图目录里最新的一张；没有就退到全库最新一张。返回 (uri, 文件名) */
+    private fun latestScreenshot(): Pair<android.net.Uri, String>? {
+        val cols = arrayOf(
+            android.provider.MediaStore.Images.Media._ID,
+            android.provider.MediaStore.Images.Media.DISPLAY_NAME,
+            android.provider.MediaStore.Images.Media.DATE_ADDED
+        )
+        val order = android.provider.MediaStore.Images.Media.DATE_ADDED + " DESC"
+        val base = android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+
+        fun query(selection: String?): Pair<android.net.Uri, String>? {
+            contentResolver.query(base, cols, selection, null, order)?.use { c ->
+                if (!c.moveToFirst()) return null
+                val id = c.getLong(0)
+                val name = c.getString(1) ?: ""
+                val uri = android.content.ContentUris.withAppendedId(base, id)
+                return Pair(uri, name)
+            }
+            return null
+        }
+
+        val pathCol = android.provider.MediaStore.Images.Media.RELATIVE_PATH
+        val shot = try {
+            query("$pathCol LIKE '%creenshot%'")
+        } catch (e: Exception) {
+            null
+        }
+        return shot ?: query(null)
     }
 
     private fun runOcr(uri: android.net.Uri) {
@@ -793,5 +885,6 @@ class ImportWordsActivity : AppCompatActivity() {
     companion object {
         private const val REQ_FILE = 3101
         private const val REQ_IMAGE = 3102
+        private const val REQ_PERM_IMAGE = 3103
     }
 }

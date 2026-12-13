@@ -8,44 +8,89 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 网页生词本响应解析（v3.26）：成功 / 未登录 / 结构异常三条路径，
- * 以及词条长相判断与去重规则。
+ * 网页生词本响应解析（v3.26，v3.26.1 按真实响应修正）。
+ *
+ * 关键回归点：真实成功响应是 `result_code:200` + data_body + 无 error_body；
+ * 未登录反而是 `result_code:20000` + error_body。所以必须「先看 data_body」，
+ * 早期版本用 result_code 判成功，把正常响应误判成「登录已失效」。
  */
 class BubeiParseTest {
 
-    private fun successBody(words: JSONArray, totalPage: Int): String {
-        val root = JSONObject()
-        root.put("result_code", 20000)
-        val body = JSONObject()
+    private fun body(words: JSONArray, totalPage: Int): JSONObject {
+        val b = JSONObject()
         val pageInfo = JSONObject()
         pageInfo.put("totalPage", totalPage)
-        body.put("pageInfo", pageInfo)
-        body.put("wordList", words)
-        root.put("data_body", body)
+        b.put("pageInfo", pageInfo)
+        b.put("wordList", words)
+        return b
+    }
+
+    /** 真实抓包结构：result_code=200，data_body 里是 ukpron/uspron/word/updatetime */
+    private fun realResponse(words: JSONArray, totalPage: Int): String {
+        val root = JSONObject()
+        root.put("result_code", 200)
+        root.put("data_kind", "user_new_word")
+        root.put("data_body", body(words, totalPage))
         return root.toString()
     }
 
-    @Test
-    fun parsesSuccessPageWithPhoneticAndMeaning() {
-        val arr = JSONArray()
-        val w1 = JSONObject()
-        w1.put("word", "basically")
-        w1.put("phonetic", "/ˈbeɪsɪkli/")
-        w1.put("meaning", "基本地；基本上")
-        val w2 = JSONObject()
-        w2.put("word", "vanish")
-        w2.put("definition", "消失")
-        arr.put(w1).put(w2)
+    private fun entry(word: String, uk: String, us: String): JSONObject {
+        val o = JSONObject()
+        o.put("word", word)
+        o.put("ukpron", uk)
+        o.put("uspron", us)
+        o.put("updatetime", "2026-12-10 10:44:32")
+        return o
+    }
 
-        val out = BubeiParse.parseJson(successBody(arr, 3))
-        assertTrue(out is BubeiParse.Outcome.Ok)
+    @Test
+    fun parsesRealSuccessWithCode200() {
+        val arr = JSONArray()
+        arr.put(entry("enlighten", "ɪnˈlaɪtn", "ɪnˈlaɪtn"))
+        arr.put(entry("formulation", "ˌfɔːmjuˈleɪʃn", "ˌfɔːrmjuˈleɪʃn"))
+
+        val out = BubeiParse.parseJson(realResponse(arr, 1))
+        assertTrue("result_code=200 必须判成功", out is BubeiParse.Outcome.Ok)
         val ok = out as BubeiParse.Outcome.Ok
-        assertEquals(3, ok.totalPage)
+        assertEquals(1, ok.totalPage)
         assertEquals(2, ok.entries.size)
-        assertEquals("basically", ok.entries[0].word)
+        assertEquals("enlighten", ok.entries[0].word)
+        // ukpron 是裸文本，补成 /.../
+        assertEquals("/ɪnˈlaɪtn/", ok.entries[0].phonetic)
+        assertEquals("/ˌfɔːmjuˈleɪʃn/", ok.entries[1].phonetic)
+    }
+
+    @Test
+    fun parsesCode20000SuccessToo() {
+        val arr = JSONArray()
+        arr.put(entry("skip", "skɪp", "skɪp"))
+        val root = JSONObject()
+        root.put("result_code", 20000)
+        root.put("data_body", body(arr, 1))
+        val out = BubeiParse.parseJson(root.toString())
+        assertTrue(out is BubeiParse.Outcome.Ok)
+        assertEquals(1, (out as BubeiParse.Outcome.Ok).entries.size)
+    }
+
+    @Test
+    fun phoneticAlreadyWrappedIsNotDoubled() {
+        val arr = JSONArray()
+        val o = JSONObject()
+        o.put("word", "basically")
+        o.put("phonetic", "/ˈbeɪsɪkli/")
+        arr.put(o)
+        val ok = BubeiParse.parseJson(realResponse(arr, 1)) as BubeiParse.Outcome.Ok
         assertEquals("/ˈbeɪsɪkli/", ok.entries[0].phonetic)
-        assertEquals("基本地；基本上", ok.entries[0].meaning)
-        assertEquals("消失", ok.entries[1].meaning)
+    }
+
+    @Test
+    fun interpretFieldBecomesMeaning() {
+        val arr = JSONArray()
+        val o = entry("vanish", "ˈvænɪʃ", "ˈvænɪʃ")
+        o.put("interpret", "v. 消失\nv. 突然不见")
+        arr.put(o)
+        val ok = BubeiParse.parseJson(realResponse(arr, 1)) as BubeiParse.Outcome.Ok
+        assertEquals("v. 消失；v. 突然不见", ok.entries[0].meaning)
     }
 
     @Test
@@ -62,16 +107,8 @@ class BubeiParseTest {
     }
 
     @Test
-    fun needLoginWhenResultCodeNotOk() {
-        val root = JSONObject()
-        root.put("result_code", 401)
-        val out = BubeiParse.parseJson(root.toString())
-        assertTrue(out is BubeiParse.Outcome.NeedLogin)
-    }
-
-    @Test
-    fun failsWhenDataBodyMissing() {
-        val out = BubeiParse.parseJson("{\"result_code\":20000}")
+    fun failsWhenNoDataBodyNoErrorBody() {
+        val out = BubeiParse.parseJson("{\"result_code\":500}")
         assertTrue(out is BubeiParse.Outcome.Fail)
     }
 
@@ -102,5 +139,39 @@ class BubeiParseTest {
         val fresh = BubeiParse.dedup(entries, setOf("vanish"))
         assertEquals(1, fresh.size)
         assertEquals("Basically", fresh[0].word)
+    }
+
+    @Test
+    fun lastPageByPageCountOrShortPage() {
+        // 只有 1 页，第 0 页就是最后一页
+        assertTrue(BubeiParse.isLastPage(0, 24, 1))
+        // 返回 4 条（< 24）也算到底，即使 totalPage 报大
+        assertTrue(BubeiParse.isLastPage(0, 4, 9))
+        // 满页且还有后续页
+        assertFalse(BubeiParse.isLastPage(0, 24, 9))
+    }
+
+    /** 线上真实响应原文（2026-12-13 抓包），防止以后再按 result_code 误判 */
+    @Test
+    fun parsesCapturedRealResponse() {
+        val raw = "{\"result_code\":200,\"data_kind\":\"user_new_word\",\"data_version\":\"1.0\"," +
+            "\"data_body\":{\"wordList\":[" +
+            "{\"ukpron\":\"ɪnˈlaɪtn\",\"updatetime\":\"2026-12-10 10:44:32\",\"word\":\"enlighten\",\"uspron\":\"ɪnˈlaɪtn\"}," +
+            "{\"ukpron\":\"ˌfɔːmjuˈleɪʃn\",\"updatetime\":\"2026-11-28 14:48:58\",\"word\":\"formulation\",\"uspron\":\"ˌfɔːrmjuˈleɪʃn\"}," +
+            "{\"ukpron\":\"ˌjuːnɪˈfɔːməti\",\"updatetime\":\"2026-11-27 08:24:26\",\"word\":\"uniformity\",\"uspron\":\"ˌjuːnɪˈfɔːrməti\"}," +
+            "{\"ukpron\":\"skɪp\",\"updatetime\":\"2022-07-04 10:48:04\",\"word\":\"skip\",\"uspron\":\"skɪp\"}" +
+            "],\"pageInfo\":{\"totalRecord\":4.0,\"pageSize\":24.0,\"totalPage\":1.0,\"currentPage\":1.0}}}"
+
+        val out = BubeiParse.parseJson(raw)
+        assertTrue("真实响应必须判成功，不能报登录失效", out is BubeiParse.Outcome.Ok)
+        val ok = out as BubeiParse.Outcome.Ok
+        assertEquals(1, ok.totalPage)
+        assertEquals(4, ok.entries.size)
+        assertEquals(
+            listOf("enlighten", "formulation", "uniformity", "skip"),
+            ok.entries.map { it.word }
+        )
+        assertEquals("/ɪnˈlaɪtn/", ok.entries[0].phonetic)
+        assertTrue(BubeiParse.isLastPage(0, ok.entries.size, ok.totalPage))
     }
 }

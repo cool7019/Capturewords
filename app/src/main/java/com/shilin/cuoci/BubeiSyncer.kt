@@ -25,7 +25,8 @@ object BubeiSyncer {
         val added: Int,
         val skippedExisting: Int,
         val totalFetched: Int,
-        val error: String
+        val error: String,
+        val addedWords: List<String> = emptyList()
     ) {
         val ok: Boolean get() = error.isBlank()
     }
@@ -42,8 +43,9 @@ object BubeiSyncer {
         var page = 0
         var totalPage = 1
         var failMsg = ""
+        var last = false
 
-        while (page < totalPage) {
+        while (!last) {
             val raw = try {
                 fetch(cookie, page)
             } catch (e: Exception) {
@@ -63,10 +65,12 @@ object BubeiSyncer {
                     totalPage = out.totalPage
                     all.addAll(out.entries)
                     onPage?.invoke(page + 1, totalPage)
+                    // 总页数可能不准，按「本页条数 < 24」兜底判到底
+                    last = BubeiParse.isLastPage(page, out.entries.size, totalPage)
                 }
             }
             page++
-            if (page < totalPage) Thread.sleep(300)
+            if (!last) Thread.sleep(300)
         }
 
         if (failMsg.isNotBlank()) {
@@ -79,7 +83,7 @@ object BubeiSyncer {
             WordStore.Rec(it.word, REASON_WEB, 0L, it.phonetic, it.meaning)
         }
         val res = WordStore.addBatchWithResult(recs, WordStore.todayKey(), REASON_WEB, true)
-        return Report(res.added, res.skippedExisting, all.size, res.failure)
+        return Report(res.added, res.skippedExisting, all.size, res.failure, res.addedWords)
     }
 
     private fun fetch(cookie: String, page: Int): String {

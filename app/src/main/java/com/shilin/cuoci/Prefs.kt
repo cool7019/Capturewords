@@ -308,6 +308,13 @@ object Prefs {
         sp(ctx).edit().putString("bbdc_cookie", v.trim()).apply()
     }
 
+    /** 上次网页生词本同步成功的时刻，进页面自动同步据此节流（10 分钟） */
+    fun bbdcLastSync(ctx: Context): Long = sp(ctx).getLong("bbdc_last_sync", 0L)
+
+    fun setBbdcLastSync(ctx: Context, t: Long) {
+        sp(ctx).edit().putLong("bbdc_last_sync", t).apply()
+    }
+
     // ---------- 收藏抓取（v3.5）----------
     // 在「不背单词」里点收藏，是否把这个词也记进错词本。默认开
     fun favCapture(ctx: Context): Boolean = sp(ctx).getBoolean("fav_capture", true)

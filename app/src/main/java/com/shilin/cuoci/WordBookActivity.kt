@@ -167,6 +167,7 @@ class WordBookActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         reload()
+        autoSyncIfDue()
     }
 
     /** 重新读一遍单词本，再按当前筛选渲染 */
@@ -381,8 +382,10 @@ class WordBookActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("同步网页生词本")
             .setMessage(
-                "获取 Cookie：浏览器登录 bbdc.cn 打开「生词本」，F12 → Network → 刷新，复制请求里的整段 Cookie。\n" +
-                    "词会进本单词本，已有词自动跳过；Cookie 只存在本机，不进备份。"
+                "获取 Cookie：浏览器登录 bbdc.cn 打开「生词本」，F12 → Network → 刷新，复制请求里的整段 Cookie。\n\n" +
+                    "重要：网页端只认「生词本」这一本。在不背单词点星标时，收藏目标选「生词本」（红书那本），" +
+                    "同步才拉得到；收到自建词书（如「四级备考（陌生单词）」）里的词，网页接口不暴露。\n\n" +
+                    "词会进本单词本，已有词自动跳过，缺释义的自动补齐；Cookie 只存本机，不进备份。"
             )
             .setView(container)
             .setPositiveButton("保存并同步") { _, _ ->
@@ -392,13 +395,22 @@ class WordBookActivity : AppCompatActivity() {
                     return@setPositiveButton
                 }
                 Prefs.setBbdcCookie(this, cookie)
-                runSync(cookie)
+                runSync(cookie, false)
             }
             .setNegativeButton("取消", null)
             .show()
     }
 
-    private fun runSync(cookie: String) {
+    /** 进页面自动同步：已存 Cookie 且距上次超过 10 分钟，静默跑一次，不弹框 */
+    private fun autoSyncIfDue() {
+        val cookie = Prefs.bbdcCookie(this)
+        if (cookie.isBlank() || syncing) return
+        val last = Prefs.bbdcLastSync(this)
+        if (System.currentTimeMillis() - last < 10 * 60 * 1000L) return
+        runSync(cookie, true)
+    }
+
+    private fun runSync(cookie: String, silent: Boolean) {
         syncing = true
         render()
         Thread {
@@ -407,14 +419,34 @@ class WordBookActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 BubeiSyncer.Report(0, 0, 0, e.message ?: "同步异常")
             }
+            var filled = 0
+            if (report.ok && report.addedWords.isNotEmpty()) {
+                // 网页接口不返释义，落库后立刻补：先查本地词库，命中不花 token
+                for (chunk in report.addedWords.chunked(20)) {
+                    val items = try {
+                        MeaningFiller.fill(this, chunk)
+                    } catch (e: Exception) {
+                        emptyList<MeaningFiller.Item>()
+                    }
+                    for (it0 in items) {
+                        if (WordStore.updateMeta(it0.word, it0.phonetic, it0.meaning)) filled++
+                    }
+                }
+            }
+            Prefs.setBbdcLastSync(this, System.currentTimeMillis())
             main.post {
                 syncing = false
+                val extra = if (filled > 0) "，补全释义 $filled 个" else ""
                 val msg = when {
                     !report.ok -> "同步失败：" + report.error
-                    report.added > 0 -> "同步完成：新增 ${report.added} 个，已有 ${report.skippedExisting} 个，共拉到 ${report.totalFetched} 个"
+                    report.added > 0 ->
+                        "同步完成：新增 ${report.added} 个$extra，已有 ${report.skippedExisting} 个，共拉到 ${report.totalFetched} 个"
                     else -> "没有新词：共 ${report.totalFetched} 个词都已在单词本里"
                 }
-                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                // 静默同步只在有新词或出错时提示，避免每次进页面都弹
+                if (!silent || !report.ok || report.added > 0) {
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
                 LogStore.add("DICT", "网页生词本同步：" + msg)
                 reload()
             }

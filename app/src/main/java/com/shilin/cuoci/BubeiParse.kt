@@ -4,21 +4,28 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 不背单词「网页生词本」响应解析（v3.26）。
+ * 不背单词「网页生词本」响应解析（v3.26，v3.26.1 按真实响应修正）。
  *
  * 背景：无障碍抓词依赖对方页面把文字暴露给系统，自绘/画布页面可能看不到；
  * 改走网页端已验证的通道：浏览器登录 bbdc.cn 生词本页，复制 Cookie，
  * 分页拉 `https://www.bbdc.cn/api/user-new-word?page={page}`。
  *
- * 本对象只做解析与去重，不碰网络、不碰存储，方便跑单测。
+ * 实测真实响应（2026-12-13 用真实 Cookie 抓取）：
+ *   成功：{"result_code":200,"data_body":{"wordList":[{word, ukpron, uspron, updatetime, interpret?}],
+ *          "pageInfo":{totalRecord,pageSize,totalPage,currentPage}}}
+ *          ——成功码是 200，不是 20000；成功时**没有** error_body。
+ *   未登录：{"result_code":20000,"error_body":{"user_message":"请登录",...}}
+ *          ——未登录反而返回 20000，所以不能拿 result_code 判成功，必须先看 data_body。
+ *   分页：page 从 0 开始，pageSize 固定 24，返回条数 < 24 说明到底（网页 JS 同逻辑）。
  *
- * 响应结构（据上游工具 ImQQiaoO/BubeiDanci_takeout 实测）：
- *   成功：data_body.pageInfo.totalPage（总页数），data_body.wordList[].word
- *   失败：error_body.user_message / info，顶层 result_code != 20000（未登录返回「请登录」）
+ * 本对象只做解析与去重，不碰网络、不碰存储，方便跑单测。
  */
 object BubeiParse {
 
     data class Entry(val word: String, val phonetic: String, val meaning: String)
+
+    /** 网页端每页固定 24 条，少于它说明是最后一页 */
+    const val PAGE_SIZE = 24
 
     sealed class Outcome {
         /** 解析成功：本页条目 + 总页数 */
@@ -29,11 +36,11 @@ object BubeiParse {
         data class Fail(val message: String) : Outcome()
     }
 
-    private val PH_KEYS = listOf(
-        "phonetic", "phoneticSymbol", "phonetic_en", "pronounce", "pronunciation", "ipa", "symbol"
-    )
     private val MEAN_KEYS = listOf(
-        "meaning", "definition", "translation", "chinese", "cn", "explain", "gloss", "summary"
+        "interpret", "meaning", "definition", "translation", "chinese", "cn", "explain", "gloss"
+    )
+    private val PH_KEYS = listOf(
+        "ukpron", "uspron", "phonetic", "phoneticSymbol", "pronounce", "pronunciation", "ipa", "symbol"
     )
 
     fun parseJson(raw: String): Outcome {
@@ -42,26 +49,52 @@ object BubeiParse {
         } catch (e: Exception) {
             return Outcome.Fail("响应不是 JSON：" + e.message)
         }
-        val code = root.optInt("result_code", 20000)
-        val err = root.optJSONObject("error_body")
-        if (err != null || code != 20000) {
-            val msg = if (err != null) {
-                err.optString("user_message", "").ifBlank { err.optString("info", "") }
-            } else ""
-            return Outcome.NeedLogin(msg.ifBlank { "登录已失效（code=$code）" })
-        }
-        val body = root.optJSONObject("data_body") ?: return Outcome.Fail("响应缺 data_body")
-        val totalPage = body.optJSONObject("pageInfo")?.optInt("totalPage", 1) ?: 1
-        val arr: JSONArray = body.optJSONArray("wordList") ?: return Outcome.Ok(emptyList(), totalPage.coerceAtLeast(1))
 
-        val out = ArrayList<Entry>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val w = o.optString("word", "").trim().trim('"', '\'', '　')
-            if (!looksWord(w)) continue
-            out.add(Entry(w, firstStr(o, PH_KEYS), firstStr(o, MEAN_KEYS)))
+        // 先看有没有 data_body：有就是成功页（成功码 200 / 20000 都出现过）
+        val body = root.optJSONObject("data_body")
+        if (body != null) {
+            val totalPage = body.optJSONObject("pageInfo")?.optInt("totalPage", 1) ?: 1
+            val arr: JSONArray = body.optJSONArray("wordList")
+                ?: return Outcome.Ok(emptyList(), totalPage.coerceAtLeast(1))
+
+            val out = ArrayList<Entry>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val w = o.optString("word", "").trim().trim('"', '\'', '　')
+                if (!looksWord(w)) continue
+                out.add(Entry(w, phoneticOf(o), meaningOf(o)))
+            }
+            return Outcome.Ok(out, totalPage.coerceAtLeast(1))
         }
-        return Outcome.Ok(out, totalPage.coerceAtLeast(1))
+
+        // 没有 data_body：看 error_body 判未登录
+        val err = root.optJSONObject("error_body")
+        if (err != null) {
+            val msg = err.optString("user_message", "").ifBlank { err.optString("info", "") }
+            return Outcome.NeedLogin(msg.ifBlank { "请登录" })
+        }
+        return Outcome.Fail("响应缺 data_body（result_code=" + root.optInt("result_code", -1) + "）")
+    }
+
+    /** 音标：ukpron/uspron 是裸文本（如 ɪnˈlaɪtn），补 / / 与 App 内格式对齐；已带分隔符的不重复包 */
+    private fun phoneticOf(o: JSONObject): String {
+        for (k in PH_KEYS) {
+            val v = o.optString(k, "").trim()
+            if (v.isEmpty()) continue
+            if (WordText.isPhonetic(v)) return v
+            return "/" + v.trim('/', '[', ']').trim() + "/"
+        }
+        return ""
+    }
+
+    /** 释义：interpret 可能是多行，折成一行分号 */
+    private fun meaningOf(o: JSONObject): String {
+        for (k in MEAN_KEYS) {
+            val v = o.optString(k, "").trim()
+            if (v.isEmpty()) continue
+            return v.replace(Regex("\\r?\\n+"), "；").trim().trim('；')
+        }
+        return ""
     }
 
     /** 像不像一个可入库的词条：非空、不含中文、至少一个字母；允许字母、撇号、连字符、空格、点 */
@@ -85,11 +118,7 @@ object BubeiParse {
         return out
     }
 
-    private fun firstStr(o: JSONObject, keys: List<String>): String {
-        for (k in keys) {
-            val v = o.optString(k, "").trim()
-            if (v.isNotEmpty()) return v
-        }
-        return ""
-    }
+    /** 这一页是不是最后一页：总页数到了，或返回条数少于每页条数 */
+    fun isLastPage(page: Int, fetchedOnPage: Int, totalPage: Int): Boolean =
+        page + 1 >= totalPage || fetchedOnPage < PAGE_SIZE
 }
