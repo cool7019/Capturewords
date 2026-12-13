@@ -77,13 +77,16 @@ object Prefs {
     // 用户自己没填过时就用出厂值；填过（哪怕是清空后保存空串）就以用户存的为准。
     fun vlmOn(ctx: Context): Boolean {
         val s = sp(ctx)
-        if (s.contains("vlm_on")) return s.getBoolean("vlm_on", false)
-        // 没动过开关：出厂带 Key 就默认开着，否则默认关（只走离线引擎）
+        // v3.30：只有用户亲手拨过开关才算数（vlm_on_explicit）。
+        // 老版本只要点过一次就永久写死 vlm_on=false，升到带出厂 Key 的版本也不会自动开，
+        // 表现出来就是「明明有云端 VLM，感觉跟没有一样」。遗留值没有 explicit 标记，
+        // 一律按「没动过」处理：出厂带 Key 就开。
+        if (s.contains("vlm_on_explicit")) return s.getBoolean("vlm_on", false)
         return BuildConfig.VLM_KEY.isNotBlank()
     }
 
     fun setVlmOn(ctx: Context, on: Boolean) {
-        sp(ctx).edit().putBoolean("vlm_on", on).apply()
+        sp(ctx).edit().putBoolean("vlm_on", on).putBoolean("vlm_on_explicit", true).apply()
     }
 
     /** 用户自己存过的 Key（不含出厂内置），备份导出用这个，避免把内置 Key 写进备份文件 */

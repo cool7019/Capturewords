@@ -29,7 +29,8 @@ import java.util.concurrent.CountDownLatch
 object ImageOcr {
 
     interface Callback {
-        fun onSuccess(text: String)
+        /** [source] 这次到底是谁识别的：云端 VLM 还是离线引擎，回落到离线时带上云端失败原因。 */
+        fun onSuccess(text: String, source: String)
         fun onFailure(msg: String)
     }
 
@@ -56,17 +57,32 @@ object ImageOcr {
             }
 
             // 优先云端 VLM：开了且有 Key 就先交视觉大模型转写；失败 / 空内容再回落下面的离线双引擎。
+            var cloudFail = ""
             if (VlmOcr.available(app)) {
+                val t0 = System.currentTimeMillis()
                 try {
                     val cloud = VlmOcr.recognize(app, raw)
                     if (cloud.isNotBlank()) {
+                        val ms = System.currentTimeMillis() - t0
                         raw.recycle()
-                        cb.onSuccess(cloud.trim())
+                        LogStore.add("VLM", "云端识别成功 ${ms}ms，" + cloud.length + " 字")
+                        cb.onSuccess(
+                            cloud.trim(),
+                            "云端 VLM · " + Prefs.vlmModel(app) + " · " + ms + "ms"
+                        )
                         return@Thread
                     }
+                    cloudFail = "返回空内容"
                 } catch (e: Exception) {
-                    // 落到离线引擎：把云端失败原因留给上层看不到，离线结果照常可用
+                    cloudFail = e.message ?: "未知错误"
                 }
+                if (cloudFail.isNotBlank()) {
+                    // v3.30：不再静默吞掉。写调试日志，并把原因带回界面，
+                    // 否则用户永远看不出「这一次其实回落到了离线引擎」。
+                    LogStore.add("VLM", "云端识别失败：$cloudFail，回落离线引擎")
+                }
+            } else {
+                cloudFail = if (!Prefs.vlmOn(app)) "云端 VLM 开关未开" else "没有可用的 VLM Key"
             }
 
             val base = enhance(raw, false)
@@ -119,7 +135,9 @@ object ImageOcr {
             if (merged.isBlank()) {
                 cb.onFailure("图片里没读出可识别的文字，换一张清晰、文字清楚、尽量摆正的照片再试")
             } else {
-                cb.onSuccess(merged.trim())
+                val src = if (cloudFail.isBlank()) "离线 ML Kit + Tesseract"
+                else "离线 ML Kit + Tesseract（云端未用：$cloudFail）"
+                cb.onSuccess(merged.trim(), src)
             }
         }.start()
     }

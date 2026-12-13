@@ -503,9 +503,14 @@ class ImportWordsActivity : AppCompatActivity() {
         tvResult.text = "正在识别图片文字…"
         tvSample.text = ""
         ImageOcr.recognize(this, uri, object : ImageOcr.Callback {
-            override fun onSuccess(text: String) {
+            override fun onSuccess(text: String, source: String) {
                 busy = false
-                parseAsync(text, "图片识别")
+                // v3.30：把「谁识别的」摆在明面上。以前云端静默失败，
+                // 用户只会觉得「有 VLM 跟没有差不多」，却没有依据判断。
+                tvResult.text = "识别来源：$source"
+                if (source.startsWith("离线")) toast("云端没用上，已回落离线引擎")
+                // 来源随 from 一路带进预览，避免被 parseAsync 的「正在解析…」覆盖掉
+                parseAsync(text, "图片识别 · " + source)
             }
 
             override fun onFailure(msg: String) {

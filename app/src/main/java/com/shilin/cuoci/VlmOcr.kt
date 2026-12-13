@@ -74,7 +74,8 @@ object VlmOcr {
         }
     }
 
-    private fun call(url: String, key: String, model: String, dataUrl: String): String {
+    /** 发一次真实的 /chat/completions（v3.30 提到 internal 供单测直连本地最小服务）。 */
+    internal fun call(url: String, key: String, model: String, dataUrl: String): String {
         val body = JSONObject()
         body.put("model", model)
         body.put("stream", false)

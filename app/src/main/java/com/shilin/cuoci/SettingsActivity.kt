@@ -356,7 +356,70 @@ class SettingsActivity : AppCompatActivity() {
             Toast.makeText(this, "已保存 VLM 设置", Toast.LENGTH_SHORT).show()
             render()
         }
+
+        // v3.30：一条真实的端到端自测。现场画一张带英文单词的位图，直接打云端，
+        // 把「通 / 不通 / 耗时 / 返回内容」摊开——省得只靠开关猜是不是真在用云端。
+        findViewById<Button>(R.id.btnVlmTest).setOnClickListener {
+            val btn = findViewById<Button>(R.id.btnVlmTest)
+            val key = Prefs.vlmKey(this)
+            val model = Prefs.vlmModel(this)
+            if (key.isBlank()) {
+                tv.text = "测不了：没有 VLM Key（出厂 Key 也没编进这个包）"
+                return@setOnClickListener
+            }
+            btn.isEnabled = false
+            btn.text = "测试中…"
+            tv.text = "正在用 $model 打一次真实请求…"
+            val act = this
+            Thread {
+                val t0 = System.currentTimeMillis()
+                var okText: String? = null
+                var err: String? = null
+                var probe: android.graphics.Bitmap? = null
+                try {
+                    probe = probeImage()
+                    okText = VlmOcr.recognize(act, probe)
+                } catch (e: Exception) {
+                    err = e.message ?: e.toString()
+                } finally {
+                    probe?.recycle()
+                }
+                val ms = System.currentTimeMillis() - t0
+                runOnUiThread {
+                    btn.isEnabled = true
+                    btn.text = "测一下云端识别"
+                    if (okText != null) {
+                        val head = okText.replace("\n", " / ").take(80)
+                        tv.text = "✅ 云端可用：$model，${ms}ms\n识别结果：$head"
+                        LogStore.add("VLM", "设置页自测成功 ${ms}ms")
+                    } else {
+                        tv.text = "❌ 云端不通：${err ?: "未知"}\n图片识别会回落到离线引擎（ML Kit + Tesseract）"
+                        LogStore.add("VLM", "设置页自测失败：${err ?: "未知"}")
+                    }
+                }
+            }.start()
+        }
         render()
+    }
+
+    /**
+     * 自测用的探针图：白底上画两行英文单词 + 音标。不用真实照片，
+     * 是为了把变量控制在网络与 Key 上，识别不出来就是链路问题而不是图的问题。
+     */
+    private fun probeImage(): android.graphics.Bitmap {
+        val w = 720
+        val h = 260
+        val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        canvas.drawColor(android.graphics.Color.WHITE)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.BLACK
+            textSize = 44f
+        }
+        canvas.drawText("vocabulary test", 40f, 80f, paint)
+        canvas.drawText("abandon  /əˈbændən/", 40f, 160f, paint)
+        canvas.drawText("diligent  /ˈdɪlɪdʒənt/", 40f, 230f, paint)
+        return bmp
     }
 
     // ==================== 云存储 ====================
