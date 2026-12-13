@@ -192,16 +192,40 @@ object Ai {
         if (p == PROVIDER_CUSTOM && url.isBlank()) {
             throw RuntimeException("还没填接口地址（设置里「自定义接口」那一栏，填到 /v1 这一级）")
         }
+        // 自定义接口一般指向局域网 / Tailscale / 自己电脑，地址不通就该几秒内报错；
+        // 干等 20 秒只会让人以为 App 卡死。公网服务给 15 秒（跨境 TLS 握手偶尔慢）。
+        val ct = if (p == PROVIDER_CUSTOM) 6000 else 15000
+        return postChat(url, k, model, msgs, maxTokens, temperature, readTimeout, isHy, ct)
+    }
+
+    /**
+     * 一次 OpenAI 兼容调用，**完全不依赖 Context**（v3.28 抽出来）。
+     *
+     * 为什么值得单独抽：真机/模拟器都拿不到的环境里，只有把「拼请求体 → 发 HTTP → 解析 choices」
+     * 这段变成纯 JVM 可调用的函数，才能用本地 mock 服务端到端验证「请求格式对不对、鉴权头带没带、
+     * 返回怎么解析」。UI 之外的所有环节因此都能在 CI 里跑。
+     */
+    fun postChat(
+        url: String,
+        key: String,
+        model: String,
+        msgs: List<Pair<String, String>>,
+        maxTokens: Int,
+        temperature: Double,
+        readTimeout: Int,
+        isHy: Boolean,
+        connectTimeout: Int = 15000
+    ): String {
         val text: String
         val code: Int
         try {
             val conn = URL(url).openConnection() as HttpURLConnection
             conn.requestMethod = "POST"
-            conn.connectTimeout = 20000
+            conn.connectTimeout = connectTimeout
             conn.readTimeout = readTimeout
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            conn.setRequestProperty("Authorization", "Bearer " + k)
+            conn.setRequestProperty("Authorization", "Bearer " + key)
 
             val body = JSONObject()
             body.put("model", model)
@@ -231,8 +255,8 @@ object Ai {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
         } catch (e: IOException) {
-            // 断网、DNS 解析不到、超时都会走到这里
-            throw RuntimeException("网络连不上：" + (e.message ?: "请求失败") + "\n检查手机网络（或把 Wi-Fi 的 DNS 换成 223.5.5.5）后重试。")
+            // 断网、DNS 解析不到、超时都会走到这里；拆开说清楚卡在哪一层（v3.28）
+            throw RuntimeException(netError(e, url))
         }
         if (code !in 200..299) {
             throw RuntimeException(describeError(code, text, isHy))
@@ -269,6 +293,124 @@ object Ai {
      */
     private fun stripThink(s: String): String =
         s.replace(Regex("(?is)<think>.*?</think>"), "").replace(Regex("(?is)^\\s*</think>"), "").trim()
+
+    /**
+     * 把 IOException 拆成「卡在哪一层」（v3.28）。
+     * 之前所有网络异常都压成一句「网络连不上」，用户只能靠外部工具定位；现在按异常类型分出
+     * DNS / TCP 握手被拒 / TCP 超时 / 读超时 / 路由不可达，并对私有网段给出针对性建议。
+     */
+    fun netError(e: IOException, url: String): String {
+        val u = try { URL(url) } catch (x: Exception) { null }
+        val host = u?.host ?: ""
+        val port = when {
+            u == null -> 0
+            u.port > 0 -> u.port
+            u.protocol == "https" -> 443
+            else -> 80
+        }
+        val raw = e.message ?: e.javaClass.simpleName
+        val stage: String
+        val tip: String
+        when (e) {
+            is java.net.UnknownHostException -> {
+                stage = "域名解析失败（DNS 这一层就没过）"
+                tip = "「$host」解析不到 IP。自建域名检查拼写；手机换 Wi-Fi，或把 DNS 改成 223.5.5.5 再试。"
+            }
+            is java.net.ConnectException -> {
+                stage = "TCP 握手被拒（$host:$port）"
+                tip = "对端回了 RST：服务没启动、只监听了 127.0.0.1，或被防火墙 REJECT。" + connectTip(host)
+            }
+            is java.net.NoRouteToHostException -> {
+                stage = "没有到 $host 的路由"
+                tip = "这个地址不在手机当前能到达的网络里。" + connectTip(host)
+            }
+            is java.net.SocketTimeoutException -> {
+                val isConnect = raw.contains("connect", true)
+                stage = if (isConnect) "TCP 连接超时（$host:$port 三次握手没回应）"
+                else "已连上，但服务没在时限内回包（读超时）"
+                tip = if (isConnect) connectTip(host)
+                else "端口通了、请求也发出去了，但服务端迟迟不返回：模型太大、排队，或网关在转圈。把模型换成小一号的再试。"
+            }
+            else -> {
+                stage = "网络异常"
+                tip = "原始错误：" + raw
+            }
+        }
+        return "网络连不上：$stage\n目标：$url\n$tip\n原始错误：$raw"
+    }
+
+    /** 按 host 给出具体的排查方向：私有段/Tailscale/模拟器/本机，处理方式完全不同 */
+    fun connectTip(host: String): String {
+        val h = host.trim()
+        val isTailscale = h.startsWith("100.") &&
+            (h.split(".").getOrNull(1)?.toIntOrNull() ?: -1) in 64..127
+        return when {
+            isTailscale ->
+                "100.64.0.0/10 是运营商 NAT / Tailscale 的私有段，不是公网地址：手机必须装 Tailscale 并登录同一账号，" +
+                    "对端设备要在 tailnet 里在线（tailscale status 显示 active）；手机同时开别的 VPN/代理会把 Tailscale 挤掉。"
+            h == "10.0.2.2" ->
+                "10.0.2.2 是模拟器访问宿主机的固定地址：确认电脑上服务在跑、端口对得上、监听的是 0.0.0.0。"
+            h == "127.0.0.1" || h == "localhost" ->
+                "127.0.0.1 指手机自己。服务跑在电脑上时，模拟器用 10.0.2.2，真机用电脑的局域网 IP。"
+            h.startsWith("192.168.") || h.startsWith("10.") ->
+                "这是局域网地址：手机和服务器要在同一个 Wi-Fi，路由器没开 AP 隔离，服务监听 0.0.0.0 而不是 127.0.0.1。"
+            Regex("^172\\.(1[6-9]|2[0-9]|3[01])\\.").containsMatchIn(h) ->
+                "这是局域网地址（172.16–31）：手机和服务器要在同一个 Wi-Fi，服务监听 0.0.0.0。"
+            else ->
+                "地址在网络上不可达：服务没起、防火墙拦了，或者这个 IP 已经变了。"
+        }
+    }
+
+    /** TCP 连通性自检结果 */
+    class Diag(val ok: Boolean, val ms: Long, val stage: String, val detail: String)
+
+    /**
+     * 只做一次 TCP 握手，专门判断「地址 + 端口」这一层。
+     * 和 sendOnce 分开是有意的：HTTP 请求失败时，用户分不清是网络不通还是 Key/模型不对，
+     * 先量出 TCP 这一层，结论立刻明确（也和用户自己用外部工具测出来的结果对得上）。
+     */
+    fun probeTcp(url: String, timeoutMs: Int = 3500): Diag {
+        val u = try { URL(url) } catch (e: Exception) { return Diag(false, 0, "地址不合法", url) }
+        val host = u.host ?: return Diag(false, 0, "地址里没有主机名", url)
+        val port = if (u.port > 0) u.port else if (u.protocol == "https") 443 else 80
+        val t0 = System.currentTimeMillis()
+        return try {
+            val s = java.net.Socket()
+            try {
+                s.connect(java.net.InetSocketAddress(host, port), timeoutMs)
+            } finally {
+                try { s.close() } catch (x: Exception) {}
+            }
+            val ms = System.currentTimeMillis() - t0
+            Diag(true, ms, "TCP 通：$host:$port（${ms}ms 握手完成）", "端口这一层没问题，失败就出在 HTTP 路径 / Key / 模型名上。")
+        } catch (e: Exception) {
+            val ms = System.currentTimeMillis() - t0
+            Diag(
+                false, ms,
+                "TCP 不通：$host:$port（${ms}ms 内没握手）",
+                connectTip(host) + "\n原始错误：" + (e.message ?: e.javaClass.simpleName)
+            )
+        }
+    }
+
+    /** 设置页「网络自检」：一次性列出服务商 / 地址 / Key 长度 / TCP 结论 */
+    fun diag(ctx: Context): String {
+        val p = provider(ctx)
+        val url = urlOf(ctx, p, modelOf(ctx, p))
+        if (url.isBlank()) return "还没填接口地址。设置里「自定义接口」那一栏填到 /v1 这一级。"
+        val key = keyOf(ctx, p)
+        val d = probeTcp(url)
+        val sb = StringBuilder()
+        sb.append("服务商：").append(label(p)).append("\n")
+        sb.append("地址：").append(url).append("\n")
+        sb.append("模型：").append(modelOf(ctx, p)).append("\n")
+        sb.append("Key：").append(if (key.isBlank()) "未填" else "已填（" + key.length + " 位）").append("\n")
+        sb.append("————————\n")
+        sb.append(if (d.ok) "✓ " else "✗ ").append(d.stage).append("\n")
+        sb.append(d.detail)
+        if (d.ok) sb.append("\n\nTCP 既然通了，再点「测试连接」看 HTTP 层：404 是路径错，401/403 是 Key 错，读超时是模型太慢。")
+        return sb.toString()
+    }
 
     /** 把各家的错误 JSON 翻成一句人话 */
     private fun describeError(code: Int, body: String, isHy: Boolean): String {
@@ -322,7 +464,7 @@ object Ai {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
         } catch (e: IOException) {
-            throw RuntimeException("网络连不上：" + (e.message ?: "请求失败"))
+            throw RuntimeException(netError(e, base + "/models"))
         }
         if (code !in 200..299) throw RuntimeException("HTTP " + code + "：" + text.take(200))
         val root = JSONObject(text)

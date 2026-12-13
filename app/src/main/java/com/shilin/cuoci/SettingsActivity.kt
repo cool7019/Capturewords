@@ -526,9 +526,34 @@ class SettingsActivity : AppCompatActivity() {
                         .setTitle("连接失败")
                         .setMessage(err)
                         .setPositiveButton("好", null)
+                        .setNeutralButton("网络自检") { _, _ -> showNetDiag() }
                         .show()
                 }
                 renderState()
+            }
+        }.start()
+    }
+
+    /** 只测 TCP 这一层：能把「网络不通」和「Key / 模型不对」彻底分开（v3.28） */
+    private fun showNetDiag() {
+        val waiting = AlertDialog.Builder(this)
+            .setTitle("网络自检")
+            .setMessage("正在握手…")
+            .setCancelable(false)
+            .show()
+        Thread {
+            val txt = try {
+                Ai.diag(this)
+            } catch (e: Exception) {
+                "自检失败：" + (e.message ?: e.javaClass.simpleName)
+            }
+            runOnUiThread {
+                waiting.dismiss()
+                AlertDialog.Builder(this)
+                    .setTitle("网络自检结果")
+                    .setMessage(txt)
+                    .setPositiveButton("好", null)
+                    .show()
             }
         }.start()
     }

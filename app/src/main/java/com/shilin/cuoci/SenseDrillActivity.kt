@@ -67,6 +67,9 @@ class SenseDrillActivity : AppCompatActivity() {
     private var btnNext: MaterialButton? = null
     private var tvLoading: TextView? = null
 
+    /** 已译过的题（v3.28）：key = 词|语境哈希，同一题重复点不再打模型 */
+    private val trCache = HashMap<String, QuizTranslate.Tr>()
+
     companion object {
         private const val MAX_WORDS = 8
         private const val GREEN = 0xFF1E9E6A.toInt()
@@ -441,6 +444,16 @@ class SenseDrillActivity : AppCompatActivity() {
         ctxCard.addView(tvCtx)
         content.addView(ctxCard)
 
+        // v3.28：答题时就能把句子译成中文。译文里目标词留 ____，选项里的中文说法也被拦住，
+        // 所以看得懂句子不等于能直接抄答案——这是这个功能唯一的设计难点。
+        val trBox = LinearLayout(this)
+        trBox.orientation = LinearLayout.VERTICAL
+        content.addView(trBox)
+
+        val btnTr = outline("看不懂？译成中文（答案词藏起来）") {}
+        btnTr.setOnClickListener { askTranslate(q, trBox, btnTr) }
+        content.addView(btnTr)
+
         val pick = tv("选一个：", 12f, SkinManager.textSub(this))
         pick.setPadding(0, dp(16), 0, dp(6))
         content.addView(pick)
@@ -495,6 +508,81 @@ class SenseDrillActivity : AppCompatActivity() {
         next.alpha = 0.5f
         content.addView(next)
         btnNext = next
+    }
+
+    // ---------------- 译成中文（v3.28） ----------------
+
+    private fun trKey(q: Q): String = q.item.word + "|" + q.item.ctx.hashCode()
+
+    private fun askTranslate(q: Q, box: LinearLayout, btn: MaterialButton?) {
+        val key = trKey(q)
+        trCache[key]?.let {
+            showTr(box, it)
+            btn?.visibility = View.GONE
+            return
+        }
+        if (!Ai.available(this)) {
+            showTrError(box, "还没填 API Key。翻译要靠模型现译，去「设置 → AI 服务」填一把再回来。")
+            return
+        }
+        btn?.isEnabled = false
+        btn?.text = "正在翻译…"
+        box.removeAllViews()
+        Thread {
+            var tr: QuizTranslate.Tr? = null
+            var err: String? = null
+            try {
+                tr = QuizTranslate.translate(this, q.item.word, q.item.ctx, q.options)
+            } catch (e: Exception) {
+                err = e.message ?: "翻译失败"
+            }
+            val got = tr
+            val e2 = err
+            ui.post {
+                btn?.isEnabled = true
+                btn?.text = "看不懂？译成中文（答案词藏起来）"
+                if (got != null) {
+                    trCache[key] = got
+                    showTr(box, got)
+                    btn?.visibility = View.GONE
+                } else {
+                    showTrError(box, e2 ?: "翻译失败")
+                }
+            }
+        }.start()
+    }
+
+    private fun showTr(box: LinearLayout, tr: QuizTranslate.Tr) {
+        box.removeAllViews()
+        val card = LinearLayout(this)
+        card.orientation = LinearLayout.VERTICAL
+        card.background = cardBg()
+        card.setPadding(dp(12), dp(10), dp(12), dp(10))
+        val lp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        lp.topMargin = dp(8)
+        card.layoutParams = lp
+
+        card.addView(tv("译文 · " + QuizTranslate.BLANK + " 就是题目问的那个词", 11.5f, SkinManager.textSub(this)))
+        for (line in tr.lines) {
+            val t = tv(line, 14f, SkinManager.textMain(this))
+            t.setPadding(0, dp(4), 0, 0)
+            card.addView(t)
+        }
+        if (tr.hint.isNotBlank()) {
+            val h = tv("句子结构：" + tr.hint, 12.5f, SkinManager.textSub(this))
+            h.setPadding(0, dp(8), 0, 0)
+            card.addView(h)
+        }
+        box.addView(card)
+    }
+
+    private fun showTrError(box: LinearLayout, msg: String) {
+        box.removeAllViews()
+        val t = tv("翻译没成功：" + msg, 12.5f, RED)
+        t.setPadding(0, dp(8), 0, 0)
+        box.addView(t)
     }
 
     private fun choose(i: Int) {
