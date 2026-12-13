@@ -25,6 +25,9 @@ object VlmOcr {
 
     private const val MAX_SIDE = 1600
     private const val JPEG_QUALITY = 80
+    private const val MAX_IMAGE_BYTES = 1_000_000
+    private const val SECOND_SIDE = 1200
+    private const val SECOND_QUALITY = 60
 
     /** 主模型不可用（没开通 / 名字写错 / 4xx）时自动换这个再试一次（较慢但稳）。 */
     private const val FALLBACK_MODEL = "hunyuan-t1-vision-20250916"
@@ -61,9 +64,10 @@ object VlmOcr {
         try {
             return call(url, key, model, dataUrl)
         } catch (e: VlmHttp) {
-            // 400 模型名不存在 / 402 该模型没开通 / 404 服务不存在：换模型有意义
-            // 401 / 403 是 Key 的问题，换模型没用，直接回落离线引擎
-            val swap = e.code == 400 || e.code == 402 || e.code == 404
+            // 400 模型名不存在 / 402 该模型没开通 / 404 服务不存在；200 但空内容或无 choices：
+            // 换一个模型有意义（不同模型正文位置 / 输出格式不同）。
+            // 401 / 403 是 Key 的问题，换模型没用，直接回落离线引擎。
+            val swap = e.code == 400 || e.code == 402 || e.code == 404 || e.code == 200
             if (!swap || model == FALLBACK_MODEL) throw RuntimeException(e.message ?: "请求失败")
             LogStore.add("VLM", "主模型 $model 失败（HTTP " + e.code + "），改用 $FALLBACK_MODEL 重试")
             try {
@@ -98,7 +102,7 @@ object VlmOcr {
             val conn = URL(url).openConnection() as HttpURLConnection
             conn.requestMethod = "POST"
             conn.connectTimeout = 20000
-            conn.readTimeout = 90000
+            conn.readTimeout = 120000
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             conn.setRequestProperty("Authorization", "Bearer " + key)
@@ -119,14 +123,54 @@ object VlmOcr {
 
         val root = JSONObject(text)
         val choices = root.optJSONArray("choices")
-            ?: throw RuntimeException("返回里没有 choices，可能是该模型不支持视觉输入")
-        if (choices.length() == 0) throw RuntimeException("返回里没有内容")
-        val contentText = choices.getJSONObject(0)
-            .optJSONObject("message")?.optString("content", "") ?: ""
-        val out = contentText.trim()
-        if (out.isBlank()) throw RuntimeException("VLM 返回了空内容")
-        return out
+        if (choices == null || choices.length() == 0) {
+            LogStore.add("VLM", "返回无 choices，原始报文：" + text.take(300))
+            throw VlmHttp(200, "返回里没有 choices，可能是该模型不支持视觉输入")
+        }
+        val message = choices.getJSONObject(0).optJSONObject("message")
+        val contentText = extractContent(message)
+        if (contentText.isBlank()) {
+            // 200 但没取出正文：把原始报文落日志，下次能直接看出是拒答、字段错位还是数组结构
+            LogStore.add("VLM", "返回空内容，原始报文：" + text.take(300))
+            throw VlmHttp(200, "VLM 返回了空内容")
+        }
+        return contentText.trim()
     }
+
+    /**
+     * 从 message 里抽正文，兼容三种返回：
+     *  - content 是字符串（OpenAI / 混元视觉标准格式）；
+     *  - content 是多段数组（[{'type':'text','text':...}, ...]）；
+     *  - 正文落在 reasoning_content（部分推理模型把答案写在思考段）。
+     * 顺手剥掉 <think>/<answer> 这类包裹标签。
+     */
+    private fun extractContent(message: JSONObject?): String {
+        if (message == null) return ""
+        val c = message.opt("content")
+        val sb = StringBuilder()
+        when (c) {
+            is JSONArray -> {
+                for (i in 0 until c.length()) {
+                    val seg = c.optJSONObject(i) ?: continue
+                    val t = seg.optString("text", "")
+                    if (t.isNotBlank()) sb.append(t).append('\n')
+                }
+            }
+            is String -> if (c.isNotBlank()) sb.append(c)
+            else -> {}
+        }
+        if (sb.toString().isBlank()) {
+            sb.append(message.optString("reasoning_content", ""))
+        }
+        return stripTags(sb.toString())
+    }
+
+    /** 剥掉模型常见包裹标签：<think>…</think>、<answer>…</answer>。 */
+    private fun stripTags(s: String): String =
+        s.replace(Regex("(?is)<think>.*?</think>"), "")
+            .replace(Regex("(?is)<answer>"), "")
+            .replace(Regex("(?is)</answer>"), "")
+            .trim()
 
     /** 把用户填的 base 统一成 /chat/completions；留空返回空串。 */
     private fun chatUrl(base: String): String {
@@ -139,21 +183,40 @@ object VlmOcr {
         return b + "/v1/chat/completions"
     }
 
-    /** 等比缩到长边 ≤ MAX_SIDE，JPEG 编码成 base64，控制请求体大小。 */
+    /** 等比缩到长边 ≤ MAX_SIDE，JPEG 编码成 base64；原图超体积再降分辨率 / 质量压一次，控制请求体大小。 */
     private fun encodeJpeg(src: Bitmap): String {
         val w = src.width
         val h = src.height
         val longSide = maxOf(w, h)
-        val bmp = if (longSide > MAX_SIDE) {
+        var owned: Bitmap? = null
+        var cur: Bitmap = if (longSide > MAX_SIDE) {
             val scale = MAX_SIDE.toFloat() / longSide
             val nw = (w * scale).toInt().coerceAtLeast(1)
             val nh = (h * scale).toInt().coerceAtLeast(1)
-            Bitmap.createScaledBitmap(src, nw, nh, true)
+            Bitmap.createScaledBitmap(src, nw, nh, true).also { owned = it }
         } else src
 
-        val out = java.io.ByteArrayOutputStream()
-        bmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
-        if (bmp !== src) bmp.recycle()
+        var out = java.io.ByteArrayOutputStream()
+        cur.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+
+        // 超体积兜底：再降一档分辨率与质量，避免整页高清图把请求体撑到被网关拒
+        if (out.size() > MAX_IMAGE_BYTES) {
+            val l2 = maxOf(cur.width, cur.height)
+            if (l2 > SECOND_SIDE) {
+                val s = SECOND_SIDE.toFloat() / l2
+                val b2 = Bitmap.createScaledBitmap(
+                    cur, (cur.width * s).toInt().coerceAtLeast(1),
+                    (cur.height * s).toInt().coerceAtLeast(1), true
+                )
+                owned?.recycle()
+                owned = b2
+                cur = b2
+            }
+            out = java.io.ByteArrayOutputStream()
+            cur.compress(Bitmap.CompressFormat.JPEG, SECOND_QUALITY, out)
+        }
+
+        owned?.recycle()
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 

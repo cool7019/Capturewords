@@ -110,6 +110,10 @@ class VlmOcrHttpTest {
                     401 to """{"error":{"message":"invalid api key"}}"""
                 path.contains("/empty/") ->
                     200 to """{"choices":[{"message":{"content":"   "},"finish_reason":"stop"}]}"""
+                path.contains("/array/") ->
+                    200 to """{"choices":[{"message":{"content":[{"type":"text","text":"abandon"},{"type":"text","text":"/əˈbændən/"}]}}]}"""
+                path.contains("/reason/") ->
+                    200 to """{"choices":[{"message":{"content":"","reasoning_content":"\nanswer: discern 辨别\n"}}]}"""
                 path.contains("/junk/") ->
                     200 to "<html>not json</html>"
                 else -> {
@@ -188,5 +192,20 @@ class VlmOcrHttpTest {
         } catch (e: Exception) {
             assertTrue("异常要有信息量", (e.message ?: "").isNotEmpty())
         }
+    }
+
+    /** content 是多段数组时，拼出各段 text（v3.33）。 */
+    @Test
+    fun contentArrayIsJoined() {
+        val out = VlmOcr.call(url("/array/chat/completions"), "sk-test-abc", "m", "data:image/jpeg;base64,AAAA")
+        assertTrue("拼出词：$out", out.contains("abandon"))
+        assertTrue("拼出音标：$out", out.contains("əˈbændən"))
+    }
+
+    /** content 为空、正文落在 reasoning_content 时，兜底从思考段取（v3.33）。 */
+    @Test
+    fun reasoningContentFallback() {
+        val out = VlmOcr.call(url("/reason/chat/completions"), "sk-test-abc", "m", "data:image/jpeg;base64,AAAA")
+        assertTrue("取到思考段正文：$out", out.contains("discern"))
     }
 }
