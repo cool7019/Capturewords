@@ -369,6 +369,8 @@ class CuociAccessibilityService : AccessibilityService() {
                     if (r.packageName?.toString() != TARGET_PKG) continue
                     val v = normWord(textOfId(r, "tv_word"))
                     if (v.isNotEmpty()) return v
+                    val f = normWord(pickDetailWord(r))
+                    if (f.isNotEmpty()) return f
                 } finally {
                     r.recycle()
                 }
@@ -430,12 +432,14 @@ class CuociAccessibilityService : AccessibilityService() {
             }
             tickUsage(TARGET_PKG)
             val rawWord = textOfId(root, "tv_word")
-            val word = normWord(rawWord)
+            // id 读不到时按文字长相兜底：详情页大标题是纯英文词
+            val word = normWord(if (rawWord.isNotEmpty()) rawWord else pickDetailWord(root))
             if (word.isNotEmpty()) {
                 lastWord = word
                 lastWordAt = System.currentTimeMillis()
             }
-            val phonetic = textOfId(root, "prononce_display")
+            var phonetic = textOfId(root, "prononce_display")
+            if (phonetic.isEmpty()) phonetic = pickPhonetic(root)
             val meaning = pickMeaning(root)
             if (word.isNotEmpty()) {
                 infoWord = word
@@ -980,6 +984,55 @@ class CuociAccessibilityService : AccessibilityService() {
     private fun textOfId(root: AccessibilityNodeInfo, id: String): String {
         val n = nodeById(root, id) ?: return ""
         return n.text?.toString()?.trim() ?: ""
+    }
+
+    /** 通用树遍历：对每个带文字的节点回调一次。 */
+    private fun walkNodes(n: AccessibilityNodeInfo, depth: Int, counter: IntArray, visit: (AccessibilityNodeInfo, String) -> Unit) {
+        if (depth > 24 || counter[0] > 200) return
+        counter[0]++
+        val t = n.text?.toString()?.trim() ?: ""
+        if (t.isNotEmpty()) visit(n, t)
+        for (i in 0 until n.childCount) {
+            val c = n.getChild(i) ?: continue
+            try {
+                walkNodes(c, depth + 1, counter, visit)
+            } finally {
+                c.recycle()
+            }
+        }
+    }
+
+    /**
+     * id 读不到时按文字长相找详情页标题词：
+     * 纯英文词里，长度优先、选中/点亮加分、位置越靠上越像标题。
+     */
+    private fun pickDetailWord(root: AccessibilityNodeInfo): String {
+        var best = ""
+        var bestScore = Int.MIN_VALUE
+        val ctr = IntArray(1)
+        walkNodes(root, 0, ctr) { n, t ->
+            if (!WordText.isPlainWord(t)) return@walkNodes
+            var score = t.length
+            if (n.isSelected || n.isChecked) score += 4
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            score -= r.top / 300
+            if (score > bestScore) {
+                bestScore = score
+                best = t
+            }
+        }
+        return best
+    }
+
+    /** 按文字长相找音标行（/.../ 或 [...]）。 */
+    private fun pickPhonetic(root: AccessibilityNodeInfo): String {
+        val ctr = IntArray(1)
+        var out = ""
+        walkNodes(root, 0, ctr) { _, t ->
+            if (WordText.isPhonetic(t)) out = t
+        }
+        return out
     }
 
     private fun walk(n: AccessibilityNodeInfo, depth: Int, counter: IntArray) {
