@@ -39,6 +39,7 @@ class SenseHistoryActivity : AppCompatActivity() {
         SkinManager.apply(this, true)
         super.onCreate(savedInstanceState)
         SenseRecord.init(this)
+        SenseBatch.init(this)
         title = "答题记录"
 
         val root = LinearLayout(this)
@@ -256,6 +257,8 @@ class SenseHistoryActivity : AppCompatActivity() {
             .setPositiveButton("清空") { _, _ ->
                 Thread {
                     val n = SenseRecord.clearAll()
+                    // 记录清空后，在途批次一并作废，避免恢复出与记录不一致的进度
+                    SenseBatch.clear()
                     main.post {
                         Toast.makeText(this, "清掉了 $n 条", Toast.LENGTH_SHORT).show()
                         render()

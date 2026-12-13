@@ -219,6 +219,17 @@ object SenseRecord {
         return s
     }
 
+    /**
+     * 指定池、指定轮次里【已作答】的词 → 对错结果（小写 key）。
+     * 用于恢复在途批次时对账：批次标记还没答、但记录里已经写过的，补标为已答。
+     */
+    @Synchronized
+    fun answeredWords(pool: String, round: Int): Map<String, Boolean> {
+        val m = HashMap<String, Boolean>()
+        for (r in list) if (r.pool == pool && r.round == round) m[key(r.word)] = r.ok
+        return m
+    }
+
     /** 该词是否已有第二轮记录。 */
     @Synchronized
     fun hasRound2(word: String): Boolean {

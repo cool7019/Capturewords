@@ -21,6 +21,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
 import kotlin.math.roundToInt
+import java.util.Locale
 
 /**
  * 语境辨义（v3.6）。
@@ -55,6 +56,9 @@ class SenseDrillActivity : AppCompatActivity() {
     private var statSaved = false
     private val wrongItems = ArrayList<SenseGen.Item>()
 
+    /** 每题是否已作答（与 qs 一一对应）；v3.20 随在途批次落盘，退出不丢 */
+    private var qAnswered = BooleanArray(0)
+
     /** 当前轮次：1=首轮全覆盖，2=错题重练（AI 重新出一套不同的题） */
     private var round = 1
 
@@ -74,6 +78,7 @@ class SenseDrillActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         WordStore.init(this)
         SenseRecord.init(this)
+        SenseBatch.init(this)
         title = "语境辨义"
 
         scroll = ScrollView(this)
@@ -127,7 +132,7 @@ class SenseDrillActivity : AppCompatActivity() {
         bar.addView(btnHist)
         root.addView(bar)
 
-        val hint = note("先把池里每个词过一遍；全练完后，首轮答错的词自动进第二轮，AI 重新出题。题目和作答记录都会存下来，退出不丢。")
+        val hint = note("先把池里每个词过一遍；全练完后，首轮答错的词自动进第二轮，AI 重新出题。没做完的这批题会存下来，退出再进来接着上次没答的题继续，不会重新生成。")
         hint.setPadding(dp(16), 0, dp(16), 0)
         root.addView(hint)
 
@@ -151,6 +156,9 @@ class SenseDrillActivity : AppCompatActivity() {
 
     private fun sourceWords(): List<String> =
         if (poolDict) WordStore.dictWords() else WordStore.wrongWords()
+
+    /** 池的落盘名（与 SenseRecord.pool 一致），不带剩余数括号 */
+    private fun poolName(): String = if (poolDict) "单词本" else "错词本"
 
     /** 「单词本 (剩 12/80)」：斜杠后面是这个池的总数，前面是首轮还没练过的 */
     private fun poolLabel(dict: Boolean): String {
@@ -212,6 +220,13 @@ class SenseDrillActivity : AppCompatActivity() {
 
     private fun load(force: Boolean) {
         if (loading) return
+        // v3.20：先看有没有没做完的在途批次，有就恢复接着答，不再调 AI 重新出题；
+        // force=true（重试 / 再练一批 / 按池重练）才丢弃旧批次重新生成。
+        if (!force) {
+            if (restoreBatch()) return
+        } else {
+            SenseBatch.clear()
+        }
         val words = pickWords()
         if (words.isEmpty()) {
             // 池里还有词、但都被练过了 → 提示重置，而不是「单词本是空的」
@@ -224,7 +239,6 @@ class SenseDrillActivity : AppCompatActivity() {
             return
         }
 
-        // v3.7：不再读写 Prefs.senseCache —— 题目只活在一次练习里，「按次」出题。
         loading = true
         renderLoading(words.size)
         Thread {
@@ -250,12 +264,83 @@ class SenseDrillActivity : AppCompatActivity() {
         }.start()
     }
 
+    /**
+     * 恢复在途批次。返回 true 表示已有一批没做完的题、已接着上次进度渲染；
+     * false 表示没有可恢复批次（或批次已答完 / 词已不在词池），走正常出题流程。
+     */
+    private fun restoreBatch(): Boolean {
+        val b = SenseBatch.load() ?: return false
+        if (b.pool != poolName()) return false
+
+        val src = sourceWords().map { it.trim().lowercase(Locale.getDefault()) }
+        val kept = ArrayList<SenseGen.Item>()
+        val ans = ArrayList<Boolean>()
+        b.items.forEachIndexed { i, item ->
+            if (!src.contains(item.word.trim().lowercase(Locale.getDefault()))) return@forEachIndexed
+            kept.add(item)
+            ans.add(i < b.answered.size && b.answered[i])
+        }
+        if (kept.isEmpty()) {
+            SenseBatch.clear()
+            return false
+        }
+
+        // 与已落盘记录对账：记录里已答的补标为已答（应对写记录成功、批次还没更新就退出的情况）
+        val rec = SenseRecord.answeredWords(b.pool, b.round)
+        var correct = 0
+        val wrong = ArrayList<SenseGen.Item>()
+        kept.forEachIndexed { i, item ->
+            val k = item.word.trim().lowercase(Locale.getDefault())
+            val recorded = rec[k]
+            // 记录没落上（写记录失败 / 被清）→ 这题回退为未答，重新答一遍
+            ans[i] = recorded != null
+            if (ans[i]) {
+                if (recorded == true) correct++ else wrong.add(item)
+            }
+        }
+
+        // 整批都答完了 → 关掉批次，走正常调度（下一批 / 二轮 / 全练完）
+        if (ans.all { it }) {
+            SenseBatch.clear()
+            return false
+        }
+
+        round = b.round
+        qs = ArrayList(kept.map { Q(it, it.options(), it.answerIndex()) })
+        qAnswered = BooleanArray(kept.size) { ans[it] }
+        correctCount = correct
+        wrongItems.clear()
+        wrongItems.addAll(wrong)
+        idx = ans.indexOfFirst { !it }
+        answered = false
+        statSaved = false
+        persistBatch()
+        renderQuestion()
+        return true
+    }
+
+    /** 把当前在途批次（含答题进度）落盘。 */
+    private fun persistBatch() {
+        SenseBatch.save(
+            SenseBatch.Batch(
+                pool = poolName(),
+                round = round,
+                items = qs.map { it.item },
+                answered = qAnswered,
+                correct = correctCount,
+                wrong = wrongItems.map { it.word.trim().lowercase(Locale.getDefault()) }
+            )
+        )
+    }
+
     private fun startQuiz(items: List<SenseGen.Item>) {
         qs = ArrayList(items.map { Q(it, it.options(), it.answerIndex()) })
         idx = 0
         correctCount = 0
         wrongItems.clear()
+        qAnswered = BooleanArray(items.size) { false }
         statSaved = false
+        persistBatch()
         renderQuestion()
     }
 
@@ -418,6 +503,7 @@ class SenseDrillActivity : AppCompatActivity() {
         val q = qs[idx]
         val ok = i == q.answer
         if (ok) correctCount++ else wrongItems.add(q.item)
+        if (idx < qAnswered.size) qAnswered[idx] = true
 
         // v3.17：每题落一条完整题目快照（语境/译文/正确释义/干扰项/依据 + 对错 + 轮次），退出不丢
         try {
@@ -437,6 +523,8 @@ class SenseDrillActivity : AppCompatActivity() {
         } catch (e: Exception) {
             LogStore.add("STORE", "答题记录写入失败：" + e.message)
         }
+        // v3.20：答题进度随在途批次落盘，退出再进来从下一题接着答
+        persistBatch()
 
         val letters = arrayOf("A", "B", "C", "D")
         for ((k, b) in optionButtons.withIndex()) {
@@ -486,6 +574,8 @@ class SenseDrillActivity : AppCompatActivity() {
 
     private fun renderResult() {
         content.removeAllViews()
+        // 整批答完 → 在途批次关闭，下一批重新生成
+        SenseBatch.clear()
         val total = qs.size
         val rate = if (total == 0) 0 else (correctCount * 100.0 / total).roundToInt()
 
@@ -659,8 +749,10 @@ class SenseDrillActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        // 从记录页回来（可能清了记录）→ 剩余数要重算
-        if (::barDict.isInitialized) paintBar()
+        // 从记录页回来（可能清了记录）→ 剩余数要重算；有在途批次就按最新记录重新对账
+        if (!::barDict.isInitialized) return
+        paintBar()
+        if (SenseBatch.load() != null && !restoreBatch()) load(force = false)
     }
 
     override fun onDestroy() {
