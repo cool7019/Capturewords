@@ -174,4 +174,26 @@ class BubeiParseTest {
         assertEquals("/ɪnˈlaɪtn/", ok.entries[0].phonetic)
         assertTrue(BubeiParse.isLastPage(0, ok.entries.size, ok.totalPage))
     }
+
+    /** v3.29：去重要把「已存在跳过」的名单也带出来，不能只说「解析出 0 条」 */
+    @Test
+    fun splitExistingKeepsSkippedList() {
+        val entries = listOf(
+            BubeiParse.Entry("Enlighten", "/ɪn/", "启发"),
+            BubeiParse.Entry("formulation", "/f/", ""),
+            BubeiParse.Entry("uniformity", "/u/", ""),
+            BubeiParse.Entry("skip", "/s/", "")
+        )
+        // 本机已有 enlighten / skip（忽略大小写）
+        val existing = setOf("enlighten", "skip")
+        val (fresh, skipped) = BubeiParse.splitExisting(entries, existing)
+
+        assertEquals(listOf("formulation", "uniformity"), fresh.map { it.word })
+        assertEquals(listOf("Enlighten", "skip"), skipped)
+
+        // 全已存在：fresh 空，但 skipped 把名单留住，界面才能说清哪几个早就有了
+        val (allFresh, allSkipped) = BubeiParse.splitExisting(entries, existing + setOf("formulation", "uniformity"))
+        assertTrue(allFresh.isEmpty())
+        assertEquals(4, allSkipped.size)
+    }
 }

@@ -442,7 +442,9 @@ object WordStore {
         updateExisting: Boolean
     ): BatchResult {
         if (items.isEmpty()) {
-            return BatchResult(0, 0, 0, emptyList(), "解析出 0 条，没有可写入的词")
+            // 空批次不算写入失败：上游负责区分「没解析出词」和「全是已存在」。
+            // 这里留空 failure，避免把去重跳过误报成「解析出 0 条」（v3.29）。
+            return BatchResult(0, 0, 0, emptyList(), "")
         }
         val list = data.getOrPut(day) { ArrayList() }
         // 当天的词 → 下标；其他天的词 → (天, 下标)，便于跨天补全

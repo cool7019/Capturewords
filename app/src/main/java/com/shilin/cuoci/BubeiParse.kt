@@ -106,16 +106,29 @@ object BubeiParse {
     }
 
     /** 合并去重：忽略大小写；existing 是本机已有的小写词集合，返回真正要入库的条目 */
-    fun dedup(entries: List<Entry>, existing: Set<String>): List<Entry> {
+    fun dedup(entries: List<Entry>, existing: Set<String>): List<Entry> =
+        splitExisting(entries, existing).first
+
+    /**
+     * 拆成「要新增」和「已存在跳过」两组（v3.29）。
+     *
+     * 之前只回新增列表，同步时如果 4 个词全已在本机，App 就报「解析出 0 条，没有可写入的词」——
+     * 看着像解析失败，实际是全部去重跳过。把跳过名单也带出来，界面才能说清「哪几个早就有了」。
+     */
+    fun splitExisting(entries: List<Entry>, existing: Set<String>): Pair<List<Entry>, List<String>> {
         val seen = HashSet<String>(existing.map { it.lowercase() })
-        val out = ArrayList<Entry>()
+        val fresh = ArrayList<Entry>()
+        val skipped = ArrayList<String>()
         for (e in entries) {
             val k = e.word.lowercase()
-            if (k in seen) continue
+            if (k in seen) {
+                skipped.add(e.word)
+                continue
+            }
             seen.add(k)
-            out.add(e)
+            fresh.add(e)
         }
-        return out
+        return fresh to skipped
     }
 
     /** 这一页是不是最后一页：总页数到了，或返回条数少于每页条数 */

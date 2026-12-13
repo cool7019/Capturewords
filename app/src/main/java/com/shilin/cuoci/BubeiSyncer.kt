@@ -26,7 +26,8 @@ object BubeiSyncer {
         val skippedExisting: Int,
         val totalFetched: Int,
         val error: String,
-        val addedWords: List<String> = emptyList()
+        val addedWords: List<String> = emptyList(),
+        val skippedWords: List<String> = emptyList()
     ) {
         val ok: Boolean get() = error.isBlank()
     }
@@ -78,12 +79,18 @@ object BubeiSyncer {
         }
 
         val existing = WordStore.existingWords()
-        val fresh = BubeiParse.dedup(all, existing)
+        val (fresh, skippedWords) = BubeiParse.splitExisting(all, existing)
+
+        // 全是已存在的词：不算失败，也别把「跳过」说成「解析出 0 条」（v3.29）
+        if (fresh.isEmpty()) {
+            return Report(0, all.size, all.size, "", emptyList(), skippedWords)
+        }
+
         val recs = fresh.map {
             WordStore.Rec(it.word, REASON_WEB, 0L, it.phonetic, it.meaning)
         }
         val res = WordStore.addBatchWithResult(recs, WordStore.todayKey(), REASON_WEB, true)
-        return Report(res.added, res.skippedExisting, all.size, res.failure, res.addedWords)
+        return Report(res.added, res.skippedExisting, all.size, res.failure, res.addedWords, skippedWords)
     }
 
     private fun fetch(cookie: String, page: Int): String {

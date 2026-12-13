@@ -76,11 +76,12 @@ class ImportParseTest {
     // ---------- 落盘计数 ----------
 
     @Test
-    fun addBatch_空入参_标明解析0条() {
+    fun addBatch_空入参_不算写入失败() {
         val r = WordStore.addBatchWithResult(emptyList(), "2026-12-12", "导入", false)
         assertEquals(0, r.added)
         assertEquals(0, r.updatedExisting)
-        assertTrue(r.failure.contains("0 条"))
+        // v3.29：空批次是「全已存在 / 没解析出」，上游自己区分；这里不再把空当失败文案
+        assertEquals("", r.failure)
     }
 
     @Test

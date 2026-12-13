@@ -21,8 +21,8 @@ android {
         applicationId "com.shilin.cuoci"
         minSdk 30
         targetSdk 31
-        versionCode 55
-        versionName "3.28"
+        versionCode 56
+        versionName "3.29"
 
         // 出厂 VLM（图片识别）默认值：Key 只在本地 local.properties 里，源码/仓库不含明文
         buildConfigField "String", "VLM_KEY", "\"" + vlmKey.replace("\\", "\\\\").replace("\"", "\\\"") + "\""

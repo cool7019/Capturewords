@@ -437,10 +437,13 @@ class WordBookActivity : AppCompatActivity() {
             main.post {
                 syncing = false
                 val extra = if (filled > 0) "，补全释义 $filled 个" else ""
+                val skipList = report.skippedWords.take(10).joinToString("、")
                 val msg = when {
                     !report.ok -> "同步失败：" + report.error
                     report.added > 0 ->
                         "同步完成：新增 ${report.added} 个$extra，已有 ${report.skippedExisting} 个，共拉到 ${report.totalFetched} 个"
+                    skipList.isNotEmpty() ->
+                        "没有新词：${report.totalFetched} 个词都已有（$skipList）"
                     else -> "没有新词：共 ${report.totalFetched} 个词都已在单词本里"
                 }
                 // 静默同步只在有新词或出错时提示，避免每次进页面都弹
