@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
 import android.media.ExifInterface
+import android.os.Handler
+import android.os.Looper
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -37,6 +39,15 @@ object ImageOcr {
     private val wordRe = Regex("[A-Za-z][A-Za-z'\\-]{1,}")
     private const val MAX_SIDE = 2560
     private val ROTATIONS = listOf(0f, 90f, 180f, 270f)
+    private val main = Handler(Looper.getMainLooper())
+
+    /** 回调一律切回主线程：识别在后台线程跑，回调里写 View / 弹 Toast 必须在主线程，
+     *  否则会抛 CalledFromWrongThreadException 直接闪退（v3.31 修复）。 */
+    private fun postSuccess(cb: Callback, text: String, source: String) =
+        main.post { cb.onSuccess(text, source) }
+
+    private fun postFailure(cb: Callback, msg: String) =
+        main.post { cb.onFailure(msg) }
 
     /** 统计一段文本里不同英文词的数量，用来挑各方向 / 各变体里更好的那份。 */
     private fun engWords(s: String): Set<String> =
@@ -46,13 +57,14 @@ object ImageOcr {
     fun recognize(ctx: Context, uri: Uri, cb: Callback) {
         val app = ctx.applicationContext
         Thread {
+        try {
             val raw = try {
                 loadBitmap(app, uri)
             } catch (e: Exception) {
-                cb.onFailure("图片打不开：" + (e.message ?: "未知错误"))
+                postFailure(cb, "图片打不开：" + (e.message ?: "未知错误"))
                 return@Thread
             } ?: run {
-                cb.onFailure("图片解码失败，换一张清晰的截图试试")
+                postFailure(cb, "图片解码失败，换一张清晰的截图试试")
                 return@Thread
             }
 
@@ -66,7 +78,8 @@ object ImageOcr {
                         val ms = System.currentTimeMillis() - t0
                         raw.recycle()
                         LogStore.add("VLM", "云端识别成功 ${ms}ms，" + cloud.length + " 字")
-                        cb.onSuccess(
+                        postSuccess(
+                            cb,
                             cloud.trim(),
                             "云端 VLM · " + Prefs.vlmModel(app) + " · " + ms + "ms"
                         )
@@ -133,12 +146,18 @@ object ImageOcr {
 
             val merged = mergeText(bestText, tessText)
             if (merged.isBlank()) {
-                cb.onFailure("图片里没读出可识别的文字，换一张清晰、文字清楚、尽量摆正的照片再试")
+                postFailure(cb, "图片里没读出可识别的文字，换一张清晰、文字清楚、尽量摆正的照片再试")
             } else {
                 val src = if (cloudFail.isBlank()) "离线 ML Kit + Tesseract"
                 else "离线 ML Kit + Tesseract（云端未用：$cloudFail）"
-                cb.onSuccess(merged.trim(), src)
+                postSuccess(cb, merged.trim(), src)
             }
+        } catch (t: Throwable) {
+            // v3.31：后台线程里任何未捕获异常（OOM、ML Kit / 解码异常等）都先转回主线程报失败，
+            // 不再抛到 UncaughtExceptionHandler 直接闪退进程。
+            LogStore.add("OCR", "识别异常：" + (t.message ?: t.javaClass.simpleName))
+            postFailure(cb, "识别过程出错：" + (t.message ?: "未知错误"))
+        }
         }.start()
     }
 
