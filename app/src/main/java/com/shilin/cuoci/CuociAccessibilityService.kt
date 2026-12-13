@@ -112,6 +112,8 @@ class CuociAccessibilityService : AccessibilityService() {
     private var favPendingAt = 0L
     private var favDoneWord = ""
     private var favDoneAt = 0L
+    /** 本轮收藏弹窗是否已转过一次树，避免反复转储刷屏 */
+    private var favDumped = false
     private var studyStartAt = 0L
     private var lastSeenAt = 0L
     /** 上一次确实收到「不背单词」事件的时间。用于让轮询在别的 App 里彻底空转退出。 */
@@ -308,7 +310,9 @@ class CuociAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow ?: return ""
         return try {
             if (root.packageName?.toString() != TARGET_PKG) return ""
-            normWord(textOfId(root, "tv_word"))
+            val byId = normWord(textOfId(root, "tv_word"))
+            if (byId.isNotEmpty()) return byId
+            normWord(pickDetailWord(root))
         } catch (e: Exception) {
             ""
         } finally {
@@ -323,15 +327,24 @@ class CuociAccessibilityService : AccessibilityService() {
      */
     private fun onFavDialog(text: String) {
         val now = System.currentTimeMillis()
+        // 本轮弹窗只转储一次树，把真实节点 id / 文字写进日志供对齐
+        if (!favDumped) {
+            favDumped = true
+            dumpAllTargetWindows()
+        }
         var w = wordFromAnyWindow()
-        if (w.isEmpty() && now - lastWordAt < 3 * 60 * 1000L) w = lastWord
+        var src = "窗口现读"
+        if (w.isEmpty() && now - lastWordAt < 3 * 60 * 1000L) {
+            w = lastWord
+            src = "轮询缓存"
+        }
         if (w.isEmpty()) {
-            LogStore.add("FAV", "收藏弹窗里没读到单词，这次跳过（弹窗：" + cut(text, 20) + "）")
+            LogStore.add("FAV", "收藏弹窗没读到单词（弹窗：" + cut(text, 20) + "，缓存词=" + lastWord.ifEmpty { "空" } + "）；树见 DUMP 段")
             return
         }
         favPendingWord = w
         favPendingAt = now
-        LogStore.add("FAV", "收藏弹窗：待确认 " + w)
+        LogStore.add("FAV", "收藏弹窗：待确认 " + w + "（来源=" + src + "）")
     }
 
     /**
@@ -341,9 +354,20 @@ class CuociAccessibilityService : AccessibilityService() {
     private fun onFavDone(text: String) {
         val now = System.currentTimeMillis()
         var w = favPendingWord
-        if (w.isEmpty() && now - lastWordAt < 3 * 60 * 1000L) w = lastWord
-        if (w.isEmpty()) w = wordFromAnyWindow()
-        if (w.isEmpty()) return
+        var src = "弹窗待确认"
+        if (w.isEmpty() && now - lastWordAt < 3 * 60 * 1000L) {
+            w = lastWord
+            src = "轮询缓存"
+        }
+        if (w.isEmpty()) {
+            w = wordFromAnyWindow()
+            src = "窗口现读"
+        }
+        if (w.isEmpty()) {
+            LogStore.add("FAV", "已收藏确认条出现，但没对上单词（条=" + cut(text, 20) + "）；树见 DUMP 段")
+            dumpAllTargetWindows()
+            return
+        }
 
         if (w == favDoneWord && now - favDoneAt < 60_000L) return
 
@@ -357,7 +381,8 @@ class CuociAccessibilityService : AccessibilityService() {
         favDoneAt = now
         favPendingWord = ""
         favPendingAt = 0L
-        LogStore.add("FAV", "收藏成功 → 记入错词本：" + w + (if (folder.isEmpty()) "" else "  词书=" + folder))
+        favDumped = false
+        LogStore.add("FAV", "收藏成功 → 记入错词本：" + w + "（来源=" + src + (if (folder.isEmpty()) "" else "  词书=" + folder) + "）")
     }
 
     /** 从所有窗口里找不背单词那一层，读 tv_word（弹窗盖在上面时 rootInActiveWindow 是空的） */
@@ -445,6 +470,15 @@ class CuociAccessibilityService : AccessibilityService() {
                 infoWord = word
                 lastPhonetic = phonetic
                 lastMeaning = meaning
+            }
+
+            // v3.25：弹窗/确认条的事件文字常常为空（文字挂在节点上），轮询时直接扫节点树判定
+            val favBlob = favTreeBlob(root)
+            if (favBlob.isNotEmpty()) {
+                when {
+                    FavRule.isFavDone(favBlob) -> onFavDone(favBlob)
+                    FavRule.isFavDialog(favBlob) -> onFavDialog(favBlob)
+                }
             }
 
             // 宠物经验：读「不背单词」顶部的今日进度（如 42/173）
@@ -1033,6 +1067,20 @@ class CuociAccessibilityService : AccessibilityService() {
             if (WordText.isPhonetic(t)) out = t
         }
         return out
+    }
+
+    /** 把整棵树的文字/描述拼成一段，供收藏弹窗、确认条做纯文本判定（事件文字为空时用）。 */
+    private fun favTreeBlob(root: AccessibilityNodeInfo): String {
+        val sb = StringBuilder()
+        val ctr = IntArray(1)
+        walkNodes(root, 0, ctr) { n, t ->
+            if (sb.length > 500) return@walkNodes
+            if (sb.isNotEmpty()) sb.append(" | ")
+            sb.append(t)
+            val d = n.contentDescription?.toString()?.trim() ?: ""
+            if (d.isNotEmpty()) sb.append(" ").append(d)
+        }
+        return sb.toString()
     }
 
     private fun walk(n: AccessibilityNodeInfo, depth: Int, counter: IntArray) {
