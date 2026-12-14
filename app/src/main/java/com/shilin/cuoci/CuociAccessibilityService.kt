@@ -1057,8 +1057,13 @@ class CuociAccessibilityService : AccessibilityService() {
         return ""
     }
 
+    /**
+     * v3.37：按「行」数选中，而不是按「节点」数。
+     * 原来 tv_selectItem 与 tv_word_meaning 各数一遍，同一行两个节点都置 selected 就会被算成 2 行，
+     * 于是「只选错一个选项」也被判成「选错」误记。这里用父节点去重，一行最多算 1。
+     */
     private fun countSelectedRows(root: AccessibilityNodeInfo): Int {
-        var n = 0
+        val rows = HashSet<AccessibilityNodeInfo>()
         for (id in arrayOf("tv_selectItem", "tv_word_meaning")) {
             val list = try {
                 root.findAccessibilityNodeInfosByViewId(TARGET_PKG + ":id/" + id)
@@ -1067,11 +1072,14 @@ class CuociAccessibilityService : AccessibilityService() {
             }
             if (list != null) {
                 for (node in list) {
-                    if (node.isSelected) n++
+                    if (node.isSelected) {
+                        val p = try { node.parent } catch (e: Exception) { null }
+                        rows.add(p ?: node)
+                    }
                 }
             }
         }
-        return n
+        return rows.size
     }
 
     private fun nodeById(root: AccessibilityNodeInfo, id: String): AccessibilityNodeInfo? {
@@ -1096,14 +1104,18 @@ class CuociAccessibilityService : AccessibilityService() {
     /**
      * v3.36 兜底：不认 id，直接数整棵树里处于 selected/checked 的可点节点。
      * 不背单词改版把选项行 id 换掉之后，原来那套按 id 数选中数就永远是 0，导致「选错」从来记不到。
+     * v3.37：同样按父节点去重，避免一行里的容器 + 文字节点各算一次。
      */
     private fun genericSelectedCount(root: AccessibilityNodeInfo): Int {
-        var n = 0
+        val rows = HashSet<AccessibilityNodeInfo>()
         val ctr = IntArray(1)
         walkNodes(root, 0, ctr) { node, _ ->
-            if ((node.isSelected || node.isChecked) && (node.isClickable || node.childCount > 0)) n++
+            if ((node.isSelected || node.isChecked) && (node.isClickable || node.childCount > 0)) {
+                val p = try { node.parent } catch (e: Exception) { null }
+                rows.add(p ?: node)
+            }
         }
-        return n
+        return rows.size
     }
 
     /** 整棵树里是否有「可点 + 文字/描述命中关键词」的节点。 */
