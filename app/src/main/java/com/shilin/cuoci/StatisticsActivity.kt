@@ -60,6 +60,32 @@ class StatisticsActivity : AppCompatActivity() {
 
         renderMastery()
         renderExt()
+        renderHealth()
+    }
+
+    /**
+     * 数据自检（v3.34）：把「本机到底存了多少条」摊开。
+     * 之所以要加这一行，是因为「统计不到错词」有两种完全不同的原因：
+     *  - 文件坏了 → 数字全 0，单词本也空（旧版会静默吞掉读取异常）；
+     *  - 只是口径不同 → 复习时答错只记进 review.json，不算「错词记录」。
+     * 这一行能让人一眼分清，不用再猜。
+     */
+    private fun renderHealth() {
+        val h = WordStore.health()
+        val (rvWords, rvMastered, rvFails) = ReviewStore.health()
+        val state = when {
+            h.corruptBackedUp -> "⚠ 主数据文件损坏且无备份（已留档 records.bad.json）"
+            h.recoveredFromBak -> "⚠ 主数据文件曾损坏，已从备份恢复"
+            h.records == 0 -> "记录文件里 0 条（若单词本页面也空，就是文件没读到）"
+            else -> "正常"
+        }
+        findViewById<TextView>(R.id.tvDataHealth).text = buildString {
+            append("数据自检：").append(state).append("\n")
+            append("错词记录 ").append(h.records).append(" 条 · 去重 ").append(h.unique)
+            append(" 词 · 今日 ").append(h.today).append(" 条 · 文件 ").append(h.fileBytes / 1024).append(" KB\n")
+            append("复习进度 ").append(rvWords).append(" 词（已掌握 ").append(rvMastered)
+            append("）· 复习答「不认识」累计 ").append(rvFails).append(" 次")
+        }
     }
 
     /** 掌握度：已掌握 / 掌握率 / 待复习 + 近 14 天曲线。 */

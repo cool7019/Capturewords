@@ -293,6 +293,16 @@
                     android:textColor="?attr/textSub"
                     android:textSize="12sp" />
 
+                <TextView
+                    android:id="@+id/tvDataHealth"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:lineSpacingExtra="3dp"
+                    android:text="数据自检：…"
+                    android:textColor="?attr/textTertiary"
+                    android:textSize="12sp" />
+
                 <com.shilin.cuoci.LineChartView
                     android:id="@+id/chartMastery"
                     android:layout_width="match_parent"

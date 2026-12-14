@@ -58,6 +58,15 @@ object ReviewStore {
     @Synchronized
     fun masteredCount(): Int = data.values.count { it.mastered }
 
+    /** 复习时答「不认识」的累计次数（v3.34）：统计页用来补上「复习答错」这块钱。 */
+    @Synchronized
+    fun failsTotal(): Int = data.values.sumOf { it.fails }
+
+    /** 复习进度自检：多少词有记录、其中已掌握几个、答错累计几次。 */
+    @Synchronized
+    fun health(): Triple<Int, Int, Int> =
+        Triple(data.size, data.values.count { it.mastered }, data.values.sumOf { it.fails })
+
     /**
      * 记一次复习结果。
      * 答错 → 掉回 0 号盒（而且原先的「已掌握」会被撤销）；
@@ -162,6 +171,7 @@ object ReviewStore {
     // ===== 持久化 / 备份 =====
 
     private fun file(): File? = ctx?.let { File(it.filesDir, "review.json") }
+    private fun bakFile(): File? = ctx?.let { File(it.filesDir, "review.json.bak") }
 
     @Synchronized
     fun exportData(): JSONObject {
@@ -201,25 +211,59 @@ object ReviewStore {
     private fun load() {
         val f = file() ?: return
         if (!f.exists()) return
+        if (readInto(f)) return
+        val bak = bakFile()
+        if (bak != null && bak.exists() && readInto(bak)) {
+            LogStore.add("STORE", "复习进度主文件损坏，已从备份恢复 " + data.size + " 个词")
+            persist()
+            return
+        }
         try {
+            f.copyTo(File(ctx!!.filesDir, "review.bad.json"), overwrite = true)
+            LogStore.add("STORE", "复习进度文件损坏，已留档 review.bad.json")
+        } catch (e: Exception) {
+            LogStore.add("STORE", "复习损坏文件留档失败：" + e.message)
+        }
+    }
+
+    /** 读一个 JSON 进内存；失败返回 false，由调用方决定是否走备份。 */
+    private fun readInto(f: File): Boolean {
+        return try {
             val root = JSONObject(f.readText(Charsets.UTF_8))
+            data.clear()
             for (key in root.keys()) {
-                val o = root.getJSONObject(key)
+                val o = root.optJSONObject(key) ?: continue
                 data[key] = State(
                     key, o.optInt("st", 0), o.optLong("due", 0),
                     o.optBoolean("ms", false), o.optString("md", ""),
                     o.optInt("p", 0), o.optInt("f", 0), o.optLong("l", 0)
                 )
             }
+            true
         } catch (e: Exception) {
-            LogStore.add("STORE", "复习进度读取失败：" + e.message)
+            LogStore.add("STORE", "复习进度读取失败（" + f.name + "）：" + e.message)
+            false
         }
     }
 
+    /** 原子写（v3.34）：写 tmp → 备份旧文件 → rename 覆盖，避免写一半被杀死把 review.json 截断。 */
     private fun persist() {
         val f = file() ?: return
         try {
-            f.writeText(exportData().toString(), Charsets.UTF_8)
+            val text = exportData().toString()
+            JSONObject(text)
+            val tmp = File(f.parentFile, "review.json.tmp")
+            tmp.writeText(text, Charsets.UTF_8)
+            if (f.exists() && f.length() > 2) {
+                try {
+                    f.copyTo(bakFile()!!, overwrite = true)
+                } catch (_: Exception) {
+                }
+            }
+            if (!tmp.renameTo(f)) {
+                f.writeText(text, Charsets.UTF_8)
+                tmp.delete()
+            }
         } catch (e: Exception) {
             LogStore.add("STORE", "复习进度保存失败：" + e.message)
         }

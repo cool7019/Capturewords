@@ -352,6 +352,30 @@ object WordStore {
     fun timeText(t: Long): String = timeFmt.format(Date(t))
 
     private fun file(): File? = ctx?.let { File(it.filesDir, "records.json") }
+    private fun bakFile(): File? = ctx?.let { File(it.filesDir, "records.json.bak") }
+
+    /** 数据自检（v3.34）：给统计页一行字，一眼看出是不是存储坏了 / 从备份恢复过。 */
+    data class Health(
+        val records: Int,
+        val unique: Int,
+        val today: Int,
+        val recoveredFromBak: Boolean,
+        val corruptBackedUp: Boolean,
+        val fileBytes: Long
+    )
+
+    @Volatile private var recoveredFromBak = false
+    @Volatile private var corruptBackedUp = false
+
+    @Synchronized
+    fun health(): Health = Health(
+        records = totalRecords(),
+        unique = uniqueCount(),
+        today = countOf(todayKey()),
+        recoveredFromBak = recoveredFromBak,
+        corruptBackedUp = corruptBackedUp,
+        fileBytes = file()?.length() ?: 0L
+    )
 
     // ===== 备份 / 合并 =====
 
@@ -557,16 +581,41 @@ object WordStore {
     private fun load() {
         val f = file() ?: return
         if (!f.exists()) return
+        if (readInto(f)) return
+        // 主文件读不出来（多半是上次写到一半被系统杀掉 / 闪退，JSON 截断）：
+        // 先试备份，再退化为「把坏文件留档 + 内存空表」，绝不能静默变成 0 条还不吭声。
+        val bak = bakFile()
+        if (bak != null && bak.exists() && readInto(bak)) {
+            recoveredFromBak = true
+            LogStore.add("STORE", "主数据文件损坏，已从备份恢复 " + totalRecords() + " 条")
+            save()   // 用恢复出来的数据重建主文件
+            return
+        }
+        corruptBackedUp = true
         try {
+            val bad = File(ctx!!.filesDir, "records.bad.json")
+            f.copyTo(bad, overwrite = true)
+            LogStore.add("STORE", "数据文件损坏且无可用备份，已留档 records.bad.json（" + f.length() + " 字节）")
+        } catch (e: Exception) {
+            LogStore.add("STORE", "损坏文件留档失败：" + e.message)
+        }
+    }
+
+    /** 把 [f] 读进内存；成功返回 true，失败返回 false（调用方决定是否走备份）。 */
+    private fun readInto(f: File): Boolean {
+        return try {
             val root = JSONObject(f.readText(Charsets.UTF_8))
+            val parsed = LinkedHashMap<String, MutableList<Rec>>()
             for (day in root.keys()) {
-                val arr = root.getJSONArray(day)
+                val arr = root.optJSONArray(day) ?: continue
                 val list = ArrayList<Rec>(arr.length())
                 for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
+                    val o = arr.optJSONObject(i) ?: continue
+                    val w = o.optString("w", "").trim()
+                    if (w.isEmpty()) continue
                     list.add(
                         Rec(
-                            o.getString("w"),
+                            w,
                             o.optString("r"),
                             o.optLong("t"),
                             o.optString("ph"),
@@ -574,11 +623,15 @@ object WordStore {
                         )
                     )
                 }
-                data[day] = list
+                parsed[day] = list
             }
+            data.clear()
+            data.putAll(parsed)
             migrateNightRecords()
+            true
         } catch (e: Exception) {
-            LogStore.add("STORE", "读取失败：" + e.message)
+            LogStore.add("STORE", "读取失败（" + f.name + "）：" + e.message)
+            false
         }
     }
 
@@ -624,6 +677,11 @@ object WordStore {
         }
     }
 
+    /**
+     * 原子写（v3.34）：先写 records.json.tmp，校验能被解析后再把旧文件另存 .bak，最后 rename 覆盖。
+     * 旧版直接 writeText 覆盖，写到一半被系统杀进程（闪退 / 清理内存）就把 records.json 截断成非法 JSON，
+     * 下次启动读失败 → 内存表为空 → 统计全归零、单词本也空，看着就像「数据丢了」。
+     */
     private fun save() {
         version++
         val f = file() ?: return
@@ -642,7 +700,25 @@ object WordStore {
                 }
                 root.put(day, arr)
             }
-            f.writeText(root.toString(), Charsets.UTF_8)
+            val text = root.toString()
+            JSONObject(text)   // 自校验：序列化结果必须能被解析，否则不落盘
+
+            val dir = f.parentFile
+            val tmp = File(dir, "records.json.tmp")
+            tmp.writeText(text, Charsets.UTF_8)
+
+            if (f.exists() && f.length() > 2) {
+                try {
+                    f.copyTo(bakFile()!!, overwrite = true)
+                } catch (e: Exception) {
+                    LogStore.add("STORE", "备份副本写入失败：" + e.message)
+                }
+            }
+            if (!tmp.renameTo(f)) {
+                // 某些机型 rename 跨目录 / 已存在会失败：退化为直接覆盖，但至少内容已自校验过
+                f.writeText(text, Charsets.UTF_8)
+                tmp.delete()
+            }
         } catch (e: Exception) {
             LogStore.add("STORE", "保存失败：" + e.message)
         }
