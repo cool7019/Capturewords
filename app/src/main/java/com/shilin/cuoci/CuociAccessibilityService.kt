@@ -694,6 +694,13 @@ class CuociAccessibilityService : AccessibilityService() {
         val line = raw.trim()
         if (line.isEmpty()) return
         val item = WordBookImport.fromLine(line)
+        val candidate = (item?.word ?: line).trim()
+        // v3.38：先把「不像单词」的挡掉，否则词性缩写（v./n./a.）和界面标题都会混进词书
+        val byWordId = n.viewIdResourceName?.endsWith("/tv_word") == true
+        if (!looksLikeHeadword(candidate, byWordId)) {
+            WordHarvest.bumpSkipped()
+            return
+        }
         if (item != null) {
             var meaning = item.meaning
             if (meaning.isEmpty()) meaning = nearbyMeaning(n)
@@ -705,6 +712,26 @@ class CuociAccessibilityService : AccessibilityService() {
             WordHarvest.add(line, "", "")
         }
     }
+
+    /**
+     * v3.38：判断一行文字里的「词」是不是真的要背的词。
+     * 端到端验证里发现三类噪声会混进词书：① 单个字母——释义行「v. 放弃」被解析出词「v」；
+     * ② 常见词性缩写（adj/adv/pron…）；③ 界面标题一类「首字母大写 + 自身没有中文」的文字，
+     * 比如窗口标题「Mock不背单词」。真正的词行（id 命中 tv_word）不套用第三条，避免误杀首字母大写的词。
+     */
+    private fun looksLikeHeadword(word: String, byWordId: Boolean): Boolean {
+        val w = word.trim().trim('.', '。', '、', ':', '：')
+        if (w.isEmpty() || w.length == 1) return false
+        val lower = w.lowercase()
+        if (lower in POS_NOISE) return false
+        if (!byWordId && w != lower && !w.any { it.code in 0x4E00..0x9FFF }) return false
+        return true
+    }
+
+    private val POS_NOISE = setOf(
+        "adj", "adv", "prep", "conj", "pron", "v", "n", "a", "ad",
+        "vt", "vi", "aux", "abbr", "phr", "pl", "sing", "art", "num", "int"
+    )
 
     private fun harvestTree(root: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
         if (depth > 30) return null

@@ -38,6 +38,11 @@ object WordHarvest {
     @Volatile
     var miss = 0
 
+    /** v3.38：被判定成「不像单词」丢掉的文字条数（词性缩写、界面标题等）。 */
+    @Volatile
+    var skipped = 0
+        private set
+
     private val map = LinkedHashMap<String, WordBookImport.Item>()
 
     @Synchronized
@@ -46,6 +51,7 @@ object WordHarvest {
         running = true
         scrolls = 0
         miss = 0
+        skipped = 0
         startedAt = System.currentTimeMillis()
         finishedAt = 0L
         finishReason = ""
@@ -91,13 +97,22 @@ object WordHarvest {
     }
 
     @Synchronized
+    fun bumpSkipped() {
+        skipped++
+    }
+
+    @Synchronized
     fun stop(reason: String) {
         if (!running && finishedAt > 0L) return
         running = false
         finishedAt = System.currentTimeMillis()
-        finishReason = reason
-        hint = reason
-        LogStore.add("HARVEST", "抓取结束：" + reason + "，共 " + map.size + " 个词，" + scrolls + " 次滚动")
+        finishReason = if (skipped > 0) reason + "；已跳过 " + skipped + " 条不像单词的文字" else reason
+        hint = finishReason
+        LogStore.add(
+            "HARVEST",
+            "抓取结束：" + reason + "，共 " + map.size + " 个词，" + scrolls + " 次滚动" +
+                if (skipped > 0) "，跳过 " + skipped + " 条非单词文字" else ""
+        )
     }
 
     @Synchronized
@@ -106,6 +121,7 @@ object WordHarvest {
         running = false
         scrolls = 0
         miss = 0
+        skipped = 0
         startedAt = 0L
         finishedAt = 0L
         finishReason = ""
