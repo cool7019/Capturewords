@@ -36,6 +36,19 @@ class CuociAccessibilityService : AccessibilityService() {
         /** v3.36 兜底用：「认识 / 已掌握」的勾选态文字或描述 */
         private val TICK_TEXTS = listOf("已完成", "已掌握", "已认识", "已完成学习", "✓", "√")
 
+        /** v3.43：结果页明确答对文案；只匹配短标签，避免释义例句里的普通单词误命中。 */
+        private val CORRECT_RESULT_TEXTS = listOf(
+            "回答正确", "答对了", "答对啦", "回答正确！", "回答正确。", "正确！"
+        )
+
+        /** v3.43：结果页明确答错文案。 */
+        private val WRONG_RESULT_TEXTS = listOf(
+            "回答错误", "答错了", "答错啦", "回答不正确", "不正确", "正确答案"
+        )
+
+        /** v3.43：自评题弱记忆按钮/结果文案。 */
+        private val WEAK_TEXTS = listOf("模糊", "忘记了", "不认识", "记错了")
+
         @Volatile
         var instance: CuociAccessibilityService? = null
             private set
@@ -110,8 +123,9 @@ class CuociAccessibilityService : AccessibilityService() {
     private var eventCount = 0
     private var pollCount = 0
     private var lastSig = ""
-    private var detailHit = 0
-    private var correctWord = ""
+
+    /** v3.43：当前单词的答题判定状态，替代原来的 correctWord/detailHit 两个零散标记。 */
+    private var answerState = AnswerJudge.State()
     private var lastWord = ""
     private var lastWordAt = 0L
     private var lastPhonetic = ""
@@ -240,11 +254,11 @@ class CuociAccessibilityService : AccessibilityService() {
         if (all.trim().isEmpty()) return
         val t = all.replace("\n", " ")
 
-        // 选择题点「看答案」：当场记下这个单词
+        // 选择题点「看答案」：仅在尚未明确答对时记录；答对后查看解析不算放弃。
         if (t.contains("看答案")) {
             val w = readCurrentWord()
-            if (w.isNotEmpty()) {
-                WordStore.add(w, "选择题·看答案")
+            if (w.isNotEmpty() && AnswerJudge.shouldRecordViewAnswer(answerState, w)) {
+                WordStore.add(w, AnswerJudge.REASON_VIEW_ANSWER)
             }
             return
         }
@@ -265,6 +279,11 @@ class CuociAccessibilityService : AccessibilityService() {
         }
         if (reason != null) {
             WordStore.add(lastWord, reason)
+            answerState = AnswerJudge.onWeakClick(
+                answerState,
+                lastWord,
+                System.currentTimeMillis()
+            )
         }
     }
 
@@ -596,10 +615,49 @@ class CuociAccessibilityService : AccessibilityService() {
             val hasTick = nodeById(root, "word_finish_tick") != null ||
                 existsTextLike(root, TICK_TEXTS)
 
+            // v3.43：优先相信结果页短文案；选中行数只作为没有文案时的兜底。
+            val explicitCorrect = hasResultPhrase(root, CORRECT_RESULT_TEXTS)
+            val explicitWrong = hasResultPhrase(root, WRONG_RESULT_TEXTS)
+            val selfEvalVisible = !hasOptions && !hasNext && (
+                nodeById(root, "ll_isknow") != null ||
+                    nodeById(root, "tv_know") != null ||
+                    nodeById(root, "tv_dim") != null ||
+                    nodeById(root, "tv_unknow") != null ||
+                    existsClickableTextLike(root, WEAK_TEXTS + "认识")
+                )
+            val weakResultVisible = existsSelectedTextLike(root, WEAK_TEXTS)
+
+            val signals = AnswerJudge.Signals(
+                word = word,
+                hasOptions = hasOptions,
+                selectedRows = selCount,
+                explicitCorrect = explicitCorrect,
+                explicitWrong = explicitWrong,
+                hasNext = hasNext,
+                hasTick = hasTick,
+                selfEvalVisible = selfEvalVisible,
+                weakResultVisible = weakResultVisible,
+                now = System.currentTimeMillis()
+            )
+            val (newAnswerState, decision) = AnswerJudge.evaluate(answerState, signals)
+            answerState = newAnswerState
+
+            val verdictText = when (decision) {
+                is AnswerJudge.Decision.Record -> "记录:" + decision.reason
+                AnswerJudge.Decision.None -> when {
+                    explicitCorrect -> "明确答对"
+                    explicitWrong -> "明确答错"
+                    selfEvalVisible -> "自评题"
+                    weakResultVisible -> "弱记忆态"
+                    else -> "-"
+                }
+            }
             logSig(
                 "词=" + word + " 选项=" + (if (hasOptions) "Y" else "N") +
                     " 选中=" + selCount + " 详情=" + (if (hasNext) "Y" else "N") +
-                    " 勾=" + (if (hasTick) "Y" else "N")
+                    " 勾=" + (if (hasTick) "Y" else "N") +
+                    " 自评=" + (if (selfEvalVisible) "Y" else "N") +
+                    " 判=" + verdictText
             )
 
             // 收藏（v3.5）：详情页上盯着收藏按钮，从「未收藏」点亮就记这个词
@@ -611,41 +669,8 @@ class CuociAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // 1) 选项界面（选择题）
-            if (hasOptions) {
-                detailHit = 0
-                if (selCount >= 2 && word.isNotEmpty()) {
-                    WordStore.add(word, "选择题·选错", phonetic, meaning)
-                    correctWord = ""
-                } else if (selCount == 1 && word.isNotEmpty()) {
-                    correctWord = word
-                }
-                return
-            }
-
-            // 2) 详情页
-            if (hasNext) {
-                // 读不到单词时不做判定（刚从选项页切过来的那一瞬）
-                if (word.isEmpty()) return
-
-                if (hasTick) {
-                    // 有绿勾 = 认定为「认识」
-                    correctWord = ""
-                    detailHit = 0
-                    return
-                }
-                if (correctWord.isNotEmpty() && word == correctWord) {
-                    // 答题答对后的释义页，不算错
-                    detailHit = 0
-                    return
-                }
-                if (correctWord.isNotEmpty()) correctWord = ""
-                detailHit++
-                if (detailHit == 1) {
-                    WordStore.add(word, "没记住", phonetic, meaning)
-                }
-            } else {
-                detailHit = 0
+            if (word.isNotEmpty() && decision is AnswerJudge.Decision.Record) {
+                WordStore.add(decision.word, decision.reason, phonetic, meaning)
             }
         } catch (e: Exception) {
             LogStore.add("ERR", "checkState " + e.message)
@@ -1340,6 +1365,84 @@ class CuociAccessibilityService : AccessibilityService() {
             if (hit) return@walkNodes
             val d = node.contentDescription?.toString() ?: ""
             if (keys.any { t.contains(it) || d.contains(it) }) hit = true
+        }
+        return hit
+    }
+
+    /** 遍历所有节点（包括只有 contentDescription、没有 text 的图标节点）。 */
+    private fun walkAllNodes(
+        n: AccessibilityNodeInfo,
+        depth: Int,
+        counter: IntArray,
+        visit: (AccessibilityNodeInfo) -> Unit
+    ) {
+        if (depth > 24 || counter[0] > 300) return
+        counter[0]++
+        visit(n)
+        for (i in 0 until n.childCount) {
+            val c = n.getChild(i) ?: continue
+            try {
+                walkAllNodes(c, depth + 1, counter, visit)
+            } finally {
+                c.recycle()
+            }
+        }
+    }
+
+    private fun normalizeResultLabel(s: String): String =
+        s.replace(Regex("[\\s\\p{Punct}，。！？、；：“”‘’（）()【】\\[\\]]+"), "")
+
+    /**
+     * 匹配“回答正确/答错了”等短结果标签。
+     * 限制节点文本长度，避免释义例句中恰好出现“正确答案”等字样时被当成答题结果。
+     */
+    private fun hasResultPhrase(root: AccessibilityNodeInfo, phrases: List<String>): Boolean {
+        val normalizedPhrases = phrases.map { normalizeResultLabel(it) }
+        var hit = false
+        walkAllNodes(root, 0, IntArray(1)) { node ->
+            if (hit) return@walkAllNodes
+            val labels = listOf(
+                node.text?.toString() ?: "",
+                node.contentDescription?.toString() ?: ""
+            )
+            for (raw in labels) {
+                val label = raw.trim()
+                if (label.isEmpty() || label.length > 32) continue
+                val norm = normalizeResultLabel(label)
+                if (normalizedPhrases.any { norm.contains(it) }) {
+                    hit = true
+                    return@walkAllNodes
+                }
+            }
+        }
+        return hit
+    }
+
+    /** 选中容器自身或其子树是否包含指定文字（选中态常挂在父容器，文字在子 TextView）。 */
+    private fun existsSelectedTextLike(root: AccessibilityNodeInfo, keys: List<String>): Boolean {
+        fun subtreeText(n: AccessibilityNodeInfo, depth: Int): String {
+            if (depth > 6) return ""
+            val sb = StringBuilder()
+            n.text?.let { sb.append(it) }
+            n.contentDescription?.let { sb.append(it) }
+            for (i in 0 until n.childCount) {
+                val c = n.getChild(i) ?: continue
+                try {
+                    sb.append(subtreeText(c, depth + 1))
+                } finally {
+                    c.recycle()
+                }
+            }
+            return sb.toString()
+        }
+
+        var hit = false
+        walkAllNodes(root, 0, IntArray(1)) { node ->
+            if (hit) return@walkAllNodes
+            if (node.isSelected || node.isChecked) {
+                val blob = subtreeText(node, 0)
+                if (keys.any { blob.contains(it) }) hit = true
+            }
         }
         return hit
     }
