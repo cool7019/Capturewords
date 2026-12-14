@@ -243,7 +243,7 @@ class ImportWordsActivity : AppCompatActivity() {
         root.addView(btnUndo)
 
         val foot = TextView(this)
-        foot.text = "导入只新增、不覆盖：单词本里已有的词会跳过；勾选「重叠词也补音标/释义」后，才会把已有词缺的音标/释义补上。"
+        foot.text = "导入只新增、不覆盖：本机已有记录（单词本 / 错词 / 收藏）的词会跳过；勾选「重叠词也补音标/释义」后，才会补全已有词缺失的音标或释义。"
         foot.textSize = 12f
         foot.setTextColor(SkinManager.textTertiary(this))
         foot.setPadding(dp(2), dp(16), dp(2), 0)
@@ -672,7 +672,7 @@ class ImportWordsActivity : AppCompatActivity() {
         if (p.ok) {
             sb.append("✅ 可以导入 ").append(p.items.size).append(" 个新词")
         } else if (p.dup > 0) {
-            sb.append("⚠️ 这些词已经在单词本里，0 个新词；勾选下面的选项可补全音标/释义。")
+            sb.append("⚠️ 这些词在本机已有记录（可能来自错词/收藏，不一定已在单词本池），0 个可新增；勾选下面的选项可补全音标/释义。")
         } else {
             sb.append("⚠️ 没有可导入的新词")
         }
