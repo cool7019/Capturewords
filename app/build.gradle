@@ -19,11 +19,11 @@ android {
 
     defaultConfig {
         applicationId "com.shilin.cuoci"
-        // v3.43：兼容 Android 10 真机（vivo V2065A）。代码中的高版本 API 均有 SDK_INT 分支。
+        // v3.44：兼容 Android 10 真机（vivo V2065A），并加固生词本/自建本抓取。
         minSdk 29
         targetSdk 31
-        versionCode 70
-        versionName "3.43"
+        versionCode 71
+        versionName "3.44"
 
         // 出厂 VLM（图片识别）默认值：Key 只在本地 local.properties 里，源码/仓库不含明文
         buildConfigField "String", "VLM_KEY", "\"" + vlmKey.replace("\\", "\\\\").replace("\"", "\\\"") + "\""

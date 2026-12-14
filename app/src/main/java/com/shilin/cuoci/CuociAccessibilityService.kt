@@ -159,6 +159,7 @@ class CuociAccessibilityService : AccessibilityService() {
         WordStore.init(this)
         UsageStore.init(this)
         PetStore.init(this)
+        WordBank.init(this)
         LogStore.add("SVC", "无障碍服务已连接")
         boundAt = System.currentTimeMillis()
         ServiceHealth.noteBind(this)
@@ -686,6 +687,7 @@ class CuociAccessibilityService : AccessibilityService() {
     private var harvesting = false
     private var harvestRunnable: Runnable? = null
     private var harvestIdleNotTarget = 0L
+    private var lastHarvestScreenSig = ""
 
     /** 开始抓取。前台不是「不背单词」时会原地等，用户切过去就自动开抓。 */
     fun startHarvest() {
@@ -694,6 +696,7 @@ class CuociAccessibilityService : AccessibilityService() {
         WordHarvest.begin()
         harvesting = true
         harvestIdleNotTarget = 0L
+        lastHarvestScreenSig = ""
         val step = object : Runnable {
             override fun run() {
                 if (!harvesting) return
@@ -706,6 +709,23 @@ class CuociAccessibilityService : AccessibilityService() {
                     finishHarvest("已经抓了 20000 个词，先停下")
                     return
                 }
+
+                // v3.44：后台保留的不背单词窗口也可能被 pickTargetRoot 选中。
+                // 用户还在错词捕手弹窗/正在切本时，不能拿旧页面滚动并提前判停。
+                val foregroundRoot = try { rootInActiveWindow } catch (e: Exception) { null }
+                val foregroundPkg = foregroundRoot?.packageName?.toString()
+                foregroundRoot?.recycle()
+                if (foregroundPkg != TARGET_PKG) {
+                    if (harvestIdleNotTarget == 0L) harvestIdleNotTarget = System.currentTimeMillis()
+                    if (System.currentTimeMillis() - harvestIdleNotTarget > 5 * 60 * 1000L) {
+                        finishHarvest("「不背单词」一直没到前台，先停下")
+                        return
+                    }
+                    WordHarvest.setHint("等你切到「不背单词」词表…")
+                    mainHandler.postDelayed(this, 800L)
+                    return
+                }
+                harvestIdleNotTarget = 0L
 
                 // 活动窗口可能是弹窗/菜单（如「批量编辑」），rootInActiveWindow 只给这层；
                 // 必须枚举所有目标窗口，按单词节点打分选出真正的词书列表根节点。
@@ -721,9 +741,9 @@ class CuociAccessibilityService : AccessibilityService() {
                     mainHandler.postDelayed(this, 800L)
                     return
                 }
-                harvestIdleNotTarget = 0L
 
                 val before = WordHarvest.count()
+                val screenSig = visibleWordSignature(root)
                 var scrollNode: AccessibilityNodeInfo? = null
                 try {
                     scrollNode = harvestTree(root, 0)
@@ -734,7 +754,11 @@ class CuociAccessibilityService : AccessibilityService() {
                 }
 
                 val grew = WordHarvest.count() - before
-                if (grew <= 0) WordHarvest.miss++ else WordHarvest.miss = 0
+                // 切到另一本时，词可能已在总采集表中（grew=0），但可见词集合确实变了；
+                // 这种情况不能按“连续空屏”判停，否则自动化/手动切本慢一点就只抓到上一本。
+                val screenChanged = screenSig != lastHarvestScreenSig
+                lastHarvestScreenSig = screenSig
+                if (grew > 0 || screenChanged) WordHarvest.miss = 0 else WordHarvest.miss++
                 WordHarvest.setHint("已抓 " + WordHarvest.count() + " 个词，滚动 " + WordHarvest.scrolls + " 次")
 
                 // 连着 6 屏没有新词，基本就是到底了 / 或这页本来就不是列表
@@ -801,68 +825,61 @@ class CuociAccessibilityService : AccessibilityService() {
      * 优先拿带 tv_word 的节点；拿不到就靠「纯英文字符串 + 附近中文」兜底。
      * @return 页面上第一个可滚动的节点（调用方负责 recycle），没有则 null
      */
-    /** 把一行界面文字收进抓词结果；先按带释义解析，纯英文单词再兜底直接收。 */
+    /** 把一行界面文字收进抓词结果；先按带释义解析，纯英文单词再按严格兜底策略收。 */
     private fun harvestAddLine(raw: String, n: AccessibilityNodeInfo) {
         val line = raw.trim()
         if (line.isEmpty()) return
         val item = WordBookImport.fromLine(line)
         val candidate = (item?.word ?: line).trim()
-        // v3.38：先把「不像单词」的挡掉，否则词性缩写（v./n./a.）和界面标题都会混进词书
         val byWordId = n.viewIdResourceName?.endsWith("/tv_word") == true
-        if (!looksLikeHeadword(candidate, byWordId)) {
+
+        // 列表页通常只显示英文，中文释义可能在兄弟节点；先把释义找出来，作为通用节点的接受依据。
+        var meaning = item?.meaning ?: ""
+        if (meaning.isEmpty()) meaning = nearbyMeaning(n)
+        val knownByBank = !byWordId && meaning.isEmpty() && WordBank.lookup(candidate) != null
+
+        if (!HarvestPolicy.acceptCandidate(candidate, byWordId, meaning.isNotEmpty(), knownByBank)) {
             WordHarvest.bumpSkipped()
             return
         }
+
         if (item != null) {
-            var meaning = item.meaning
-            if (meaning.isEmpty()) meaning = nearbyMeaning(n)
             WordHarvest.add(item.word, meaning, item.phonetic)
             return
         }
         // 兜底：单词行里 text 只挂了英文、释义在兄弟节点时，也先把词收下
         if (line.matches(WORD_RE)) {
-            WordHarvest.add(line, "", "")
+            WordHarvest.add(line, meaning, "")
         }
     }
 
-    /**
-     * v3.38：判断一行文字里的「词」是不是真的要背的词。
-     * 端到端验证里发现三类噪声会混进词书：① 单个字母——释义行「v. 放弃」被解析出词「v」；
-     * ② 常见词性缩写（adj/adv/pron…）；③ 界面标题一类「首字母大写 + 自身没有中文」的文字，
-     * 比如窗口标题「Mock不背单词」。真正的词行（id 命中 tv_word）不套用第三条，避免误杀首字母大写的词。
-     */
-    private fun looksLikeHeadword(word: String, byWordId: Boolean): Boolean {
-        val w = word.trim().trim('.', '。', '、', ':', '：')
-        if (w.isEmpty() || w.length == 1) return false
-        val lower = w.lowercase()
-        if (lower in POS_NOISE) return false
-        if (!byWordId && w != lower && !w.any { it.code in 0x4E00..0x9FFF }) return false
-        return true
+    /** 读取当前屏专用词行，生成切本/翻页签名；节点只用于读取，调用方仍负责回收 root。 */
+    private fun visibleWordSignature(root: AccessibilityNodeInfo): String {
+        return try {
+            val nodes = root.findAccessibilityNodeInfosByViewId(TARGET_PKG + ":id/tv_word")
+                ?: return ""
+            val words = ArrayList<String>(nodes.size)
+            for (n in nodes) {
+                try {
+                    words.add(n.text?.toString() ?: n.contentDescription?.toString() ?: "")
+                } finally {
+                    n.recycle()
+                }
+            }
+            HarvestPolicy.screenSignature(words)
+        } catch (e: Exception) {
+            ""
+        }
     }
-
-    private val POS_NOISE = setOf(
-        "adj", "adv", "prep", "conj", "pron", "v", "n", "a", "ad",
-        "vt", "vi", "aux", "abbr", "phr", "pl", "sing", "art", "num", "int"
-    )
 
     private fun harvestTree(root: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
         if (depth > 30) return null
-        // 「不背单词」的单词行多半带 tv_word，命中就整批收，比逐节点猜更准
+        // v3.44：真机词表存在 tv_word 时，只信专用词行。
+        // 旧实现收完 id 后仍递归整棵树，切页/搜索残留/底部按钮会被通用兜底再次误收。
         if (depth == 0) {
-            try {
-                val list = root.findAccessibilityNodeInfosByViewId(TARGET_PKG + ":id/tv_word")
-                if (list != null) {
-                    for (n in list) {
-                        try {
-                            harvestAddLine(n.text?.toString() ?: "", n)
-                            harvestAddLine(n.contentDescription?.toString() ?: "", n)
-                        } finally {
-                            n.recycle()
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                // 没有这个 id 就走下面的通用遍历
+            val explicitCount = harvestExplicitWords(root)
+            if (explicitCount > 0) {
+                return findBestScrollable(root)
             }
         }
         var scrollable: AccessibilityNodeInfo? = null
@@ -888,6 +905,93 @@ class CuociAccessibilityService : AccessibilityService() {
             }
         }
         return scrollable
+    }
+
+    /** 只处理不背单词专用词行；返回找到的节点数（即使文本为空，也代表当前是词表结构）。 */
+    private fun harvestExplicitWords(root: AccessibilityNodeInfo): Int {
+        val nodes = try {
+            root.findAccessibilityNodeInfosByViewId(TARGET_PKG + ":id/tv_word")
+        } catch (e: Exception) {
+            null
+        } ?: return 0
+
+        for (n in nodes) {
+            try {
+                val text = n.text?.toString()?.trim().orEmpty()
+                if (text.isNotEmpty()) {
+                    harvestAddLine(text, n)
+                } else {
+                    val desc = n.contentDescription?.toString()?.trim().orEmpty()
+                    if (desc.isNotEmpty()) harvestAddLine(desc, n)
+                }
+            } finally {
+                n.recycle()
+            }
+        }
+        return nodes.size
+    }
+
+    /**
+     * 专用词表模式下选择最可能是单词列表的滚动容器。
+     * 词表顶部的分类 Tab 也可能横向滚动，不能像旧实现那样取 DFS 遇到的第一个 scrollable。
+     */
+    private fun findBestScrollable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val candidates = ArrayList<AccessibilityNodeInfo>()
+        collectScrollables(root, 0, candidates)
+        if (candidates.isEmpty()) return null
+
+        var best: AccessibilityNodeInfo? = null
+        var bestScore = -1L
+        for (n in candidates) {
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            val w = r.width().coerceAtLeast(1)
+            val h = r.height().coerceAtLeast(1)
+            var score = w.toLong() * h.toLong()
+            // 单词列表是纵向长区域；横向 Tab/工具条高度小，降权。
+            if (h >= w) score *= 3L else score /= 4L
+
+            val id = n.viewIdResourceName?.lowercase().orEmpty()
+            if (id.contains("word_list") || id.contains("tab1_list") ||
+                id.contains("recycler") || id.contains("list_view") ||
+                id.endsWith("/listview") || id.endsWith("/scrollview")
+            ) {
+                score += 5_000_000L
+            }
+            if (score > bestScore) {
+                bestScore = score
+                best = n
+            }
+        }
+
+        for (n in candidates) {
+            if (n !== best) {
+                try { n.recycle() } catch (e: Exception) {}
+            }
+        }
+        return best
+    }
+
+    private fun collectScrollables(
+        node: AccessibilityNodeInfo,
+        depth: Int,
+        out: ArrayList<AccessibilityNodeInfo>
+    ) {
+        if (depth > 30) return
+        if (node.isScrollable) out.add(node)
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val before = out.size
+            try {
+                collectScrollables(child, depth + 1, out)
+            } catch (e: Exception) {
+                // 单个子树失败不影响其它滚动容器
+            }
+            // child 自身被加入 out 时由 findBestScrollable 统一回收；否则这层包装可以释放。
+            if (out.size == before) {
+                try { child.recycle() } catch (e: Exception) {}
+            }
+        }
     }
 
     /** 在兄弟节点里找一条短中文当释义（单词列表页一般是「英文 + 中文」两行）。 */
