@@ -1,9 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  v3.42：声明 isAccessibilityTool=true。
+  Android 14+ 的 accessibilityDataSensitive（Android 16 还会把
+  filterTouchesWhenObscured=true 的页面自动视为敏感）会阻止普通无障碍服务
+  读取节点/事件；真机表现为服务 Bound、心跳正常，但目标窗口 root=null、事件为 0。
+  本应用仅在本机做学习记录，不上架 Google Play；如未来上架需重新评估该声明政策。
+-->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewClicked|typeViewTextChanged|typeViewFocused|typeViewSelected|typeViewScrolled"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagReportViewIds|flagIncludeNotImportantViews|flagRetrieveInteractiveWindows"
     android:canRetrieveWindowContent="true"
     android:description="@string/accessibility_service_description"
+    android:isAccessibilityTool="true"
     android:notificationTimeout="100"
     android:packageNames="cn.com.langeasy.LangEasyLexis" />

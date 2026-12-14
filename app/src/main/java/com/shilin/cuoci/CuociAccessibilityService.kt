@@ -94,8 +94,13 @@ class CuociAccessibilityService : AccessibilityService() {
             lastElapsed = el
             lastUptime = up
 
-            android.util.Log.i("Cuoci", "[HB] 服务存活 事件 " + eventCount + " 条 / 轮询 " + pollCount + " 次")
+            android.util.Log.i(
+                "Cuoci",
+                "[HB] 服务存活 事件 " + eventCount + " 条 / 忽略 " + ignoredEventCount +
+                    "(" + lastIgnoredPkg + ") / 轮询 " + pollCount + " 次 / root=" + lastRootPkg
+            )
             eventCount = 0
+            ignoredEventCount = 0
             pollCount = 0
             checkpointUsage()
             mainHandler.postDelayed(this, BEAT_MS)
@@ -124,6 +129,15 @@ class CuociAccessibilityService : AccessibilityService() {
     private var lastSeenAt = 0L
     /** 上一次确实收到「不背单词」事件的时间。用于让轮询在别的 App 里彻底空转退出。 */
     private var lastTargetAt = 0L
+    /** v3.40：rootInActiveWindow 为 null 时，节流枚举所有窗口找目标层。 */
+    private var lastWindowScanAt = 0L
+    /** v3.40：无目标窗口时的诊断日志节流，避免被 logSig 永久去重后看不到现场。 */
+    private var lastGateLogAt = 0L
+    private var lastGateSig = ""
+    /** v3.40：事件包名不在目标包时计数（部分 ROM/互联投屏会改写或置空 packageName）。 */
+    private var ignoredEventCount = 0
+    private var lastIgnoredPkg = "-"
+    private var lastRootPkg = "-"
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -147,8 +161,23 @@ class CuociAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
-        val pkg = event.packageName?.toString() ?: return
-        if (pkg != TARGET_PKG) return
+        val pkg = event.packageName?.toString()
+        if (pkg == null || pkg != TARGET_PKG) {
+            // v3.40：真机 Android 16 + 互联环境下曾出现服务 Bound 但目标事件计数恒为 0，
+            // 这里保留被包名过滤掉的事件来源，区分「系统没派事件」和「包名被改写/置空」。
+            ignoredEventCount++
+            lastIgnoredPkg = pkg ?: "null"
+            val now = SystemClock.uptimeMillis()
+            if (now - lastGateLogAt > 5000L) {
+                lastGateLogAt = now
+                LogStore.add(
+                    "EVT",
+                    "忽略非目标事件 pkg=" + lastIgnoredPkg +
+                        " type=" + typeName(event.eventType) + "（累计 " + ignoredEventCount + "）"
+                )
+            }
+            return
+        }
         eventCount++
         lastTargetAt = SystemClock.uptimeMillis()
         lastEventAt = System.currentTimeMillis()
@@ -424,34 +453,89 @@ class CuociAccessibilityService : AccessibilityService() {
         if (harvesting) return
         pollCount++
 
-        var root = rootInActiveWindow
-        if (root == null || root.packageName?.toString() != TARGET_PKG) {
-            // 性能闸门：不在「不背单词」里就直接放弃。以前每 350ms 都枚举 windows 取 root，
-            // 等于每 350ms 跨进程读一次前台 App 的整棵界面树 —— 这是本 App 里输入/删字卡顿的元凶。
-            if (SystemClock.uptimeMillis() - lastTargetAt > 3000L) {
-                if (root != null) root.recycle()
-                return
+        var root: AccessibilityNodeInfo? = try {
+            rootInActiveWindow
+        } catch (e: Exception) {
+            null
+        }
+        var activePkg = root?.packageName?.toString()
+        lastRootPkg = activePkg ?: "null"
+        val nowUptime = SystemClock.uptimeMillis()
+
+        fun gateLog(msg: String) {
+            // logSig 对完全相同的签名永久去重，root=null 时反而会丢掉后续现场；
+            // 这里同签名最多 5 秒打一条，窗口构成变化时立即打。
+            if (msg != lastGateSig || nowUptime - lastGateLogAt > 5000L) {
+                lastGateSig = msg
+                lastGateLogAt = nowUptime
+                LogStore.add("POLL", msg)
             }
-            var found: AccessibilityNodeInfo? = null
-            try {
-                for (w in windows) {
-                    val r = w.root ?: continue
-                    if (r.packageName?.toString() == TARGET_PKG) {
-                        found = r
-                        break
+        }
+
+        if (root == null || activePkg != TARGET_PKG) {
+            val recentTarget = nowUptime - lastTargetAt <= 3000L
+            // 性能闸门：别的 App 在前台且近期没有目标事件时，不频繁枚举 windows。
+            // 但 rootInActiveWindow=null 在部分 ROM/互联投屏上会长期持续，此时必须节流扫描
+            // 所有窗口，否则服务看似 Bound、轮询也在跑，却永远拿不到不背单词的节点。
+            val shouldScan = (root == null || recentTarget) &&
+                nowUptime - lastWindowScanAt > 1000L
+            if (shouldScan) {
+                lastWindowScanAt = nowUptime
+                var found: AccessibilityNodeInfo? = null
+                var winCount = 0
+                val winInfo = ArrayList<String>()
+                try {
+                    val wins = windows
+                    winCount = wins?.size ?: 0
+                    if (wins != null) {
+                        for (w in wins) {
+                            val r = try {
+                                w.root
+                            } catch (e: Exception) {
+                                if (winInfo.size < 5) winInfo.add("t" + w.type + ":err")
+                                null
+                            }
+                            if (r == null) {
+                                if (winInfo.size < 5) {
+                                    winInfo.add("id" + w.id + "/t" + w.type + "/nullRoot")
+                                }
+                                continue
+                            }
+                            val p = r.packageName?.toString() ?: "null"
+                            if (winInfo.size < 5) {
+                                winInfo.add(p.substringAfterLast('.') + "/t" + w.type)
+                            }
+                            if (p == TARGET_PKG) {
+                                found = r
+                                break
+                            }
+                            try { r.recycle() } catch (e: Exception) {}
+                        }
                     }
+                } catch (e: Exception) {
+                    gateLog("windows 枚举失败 " + e.message)
                 }
-            } catch (e: Exception) {
-                logSig("windows 枚举失败 " + e.message)
-            }
-            if (found != null) {
-                if (root != null) root.recycle()
-                root = found
+                if (found != null) {
+                    if (root != null) {
+                        try { root!!.recycle() } catch (e: Exception) {}
+                    }
+                    root = found
+                    activePkg = TARGET_PKG
+                    lastTargetAt = nowUptime
+                } else if (root == null) {
+                    tickUsage(null)
+                    gateLog("root=null wins=" + winCount + " [" + winInfo.joinToString(",") + "]")
+                    return
+                }
+            } else if (root == null) {
+                tickUsage(null)
+                gateLog("root=null（等待窗口扫描）")
+                return
             }
         }
         if (root == null) {
             tickUsage(null)
-            logSig("root=null")
+            gateLog("root=null")
             return
         }
         try {
@@ -461,6 +545,9 @@ class CuociAccessibilityService : AccessibilityService() {
                 logSig("前台是 " + pkg)
                 return
             }
+            // 轮询确实读到了目标窗口：即使系统没有派发 accessibility 事件，也更新活跃时间，
+            // 避免下一轮被「3 秒无事件」的性能闸门挡在 windows 扫描之外。
+            lastTargetAt = SystemClock.uptimeMillis()
             tickUsage(TARGET_PKG)
             val rawWord = textOfId(root, "tv_word")
             // id 读不到时按文字长相兜底：详情页大标题是纯英文词
@@ -563,7 +650,7 @@ class CuociAccessibilityService : AccessibilityService() {
         } catch (e: Exception) {
             LogStore.add("ERR", "checkState " + e.message)
         } finally {
-            root.recycle()
+            root?.recycle()
         }
     }
 
@@ -1085,28 +1172,115 @@ class CuociAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * v3.37：按「行」数选中，而不是按「节点」数。
-     * 原来 tv_selectItem 与 tv_word_meaning 各数一遍，同一行两个节点都置 selected 就会被算成 2 行，
-     * 于是「只选错一个选项」也被判成「选错」误记。这里用父节点去重，一行最多算 1。
+     * 选项行 id 特征：不同版本分别是 ll_selectItem_1 / ll_selectItem，或其它含 selectitem 的行容器。
+     * v3.39 真机（不背单词 5.11，Android 16）实测：selected 挂在 ll_selectItem_N 容器上，
+     * 子节点 tv_selectItem 反而是 false，所以只数文字子节点会得到 0。
      */
-    private fun countSelectedRows(root: AccessibilityNodeInfo): Int {
-        val rows = HashSet<AccessibilityNodeInfo>()
-        for (id in arrayOf("tv_selectItem", "tv_word_meaning")) {
-            val list = try {
-                root.findAccessibilityNodeInfosByViewId(TARGET_PKG + ":id/" + id)
-            } catch (e: Exception) {
-                null
-            }
-            if (list != null) {
-                for (node in list) {
-                    if (node.isSelected) {
-                        val p = try { node.parent } catch (e: Exception) { null }
-                        rows.add(p ?: node)
-                    }
+    private fun isOptionRowId(id: String?): Boolean {
+        val s = id?.substringAfterLast('/')?.lowercase() ?: return false
+        return s.startsWith("ll_selectitem") ||
+            s.startsWith("selectitem") ||
+            s.contains("option_item") ||
+            s.startsWith("item_option")
+    }
+
+    private fun nodeBoundsKey(n: AccessibilityNodeInfo, prefix: String): String {
+        val r = Rect()
+        n.getBoundsInScreen(r)
+        return prefix + "|" + (n.viewIdResourceName?.substringAfterLast('/') ?: "") + "|" +
+            r.left + "," + r.top + "," + r.right + "," + r.bottom
+    }
+
+    /**
+     * 找到一个选中节点所属的「选项行」分组 key。
+     * v3.39：不能直接用 immediate parent 当 key——真机上选中节点本身就是 ll_selectItem_N，
+     * 而所有行的 parent 是同一个列表容器，取 parent 会把正确行和错误行合并成一行。
+     * 这里向上最多 4 层找选项行容器 / 可点行，用「id + 屏幕坐标」作为同一行的稳定 key；
+     * 同一行里的文字、释义、容器节点会爬到同一个祖先，因此一行仍只算一次。
+     */
+    private fun selectionGroupKey(start: AccessibilityNodeInfo): String {
+        var cur: AccessibilityNodeInfo? = start
+        var depth = 0
+        val ancestors = ArrayList<AccessibilityNodeInfo>()
+        try {
+            while (cur != null && depth < 4) {
+                val id = cur.viewIdResourceName
+                if (isOptionRowId(id)) return nodeBoundsKey(cur, "row")
+                if (depth > 0 && cur.isClickable) return nodeBoundsKey(cur, "click")
+                val p = try {
+                    cur.parent
+                } catch (e: Exception) {
+                    null
                 }
+                if (p != null) ancestors.add(p)
+                cur = p
+                depth++
+            }
+            return nodeBoundsKey(start, "self")
+        } finally {
+            // start 由遍历方持有，只回收我们向上取到的祖先
+            for (a in ancestors) try { a.recycle() } catch (e: Exception) {}
+        }
+    }
+
+    private fun hasSelectedDescendant(n: AccessibilityNodeInfo, depth: IntArray): Boolean {
+        if (depth[0] > 8) return false
+        depth[0]++
+        if (n.isSelected || n.isChecked) return true
+        for (i in 0 until n.childCount) {
+            val c = n.getChild(i) ?: continue
+            try {
+                if (hasSelectedDescendant(c, depth)) return true
+            } finally {
+                c.recycle()
             }
         }
-        return rows.size
+        return false
+    }
+
+    private fun collectOptionRows(
+        n: AccessibilityNodeInfo,
+        out: ArrayList<AccessibilityNodeInfo>,
+        counter: IntArray
+    ) {
+        if (counter[0] > 400) return
+        counter[0]++
+        if (isOptionRowId(n.viewIdResourceName)) out.add(n)
+        for (i in 0 until n.childCount) {
+            val c = n.getChild(i) ?: continue
+            // 只收集、不在递归中回收：避免回收父节点后仍持有命中的子行；
+            // 命中的行由调用方统一 recycle，其余节点交给系统快照回收。
+            collectOptionRows(c, out, counter)
+        }
+    }
+
+    /**
+     * v3.37 按行去重；v3.39 修正去重 key：优先按选项行容器（ll_selectItem_N）的坐标，
+     * 兼容「选中态在容器」和「选中态在 tv_selectItem 文字上」两种版本。
+     */
+    private fun countSelectedRows(root: AccessibilityNodeInfo): Int {
+        val keys = HashSet<String>()
+
+        // ① 行容器：容器自身或其任意后代处于选中态，都算这一行被选中
+        val rows = ArrayList<AccessibilityNodeInfo>()
+        collectOptionRows(root, rows, IntArray(1))
+        for (row in rows) {
+            try {
+                val hit = row.isSelected || row.isChecked ||
+                    hasSelectedDescendant(row, IntArray(1))
+                if (hit) keys.add(nodeBoundsKey(row, "row"))
+            } finally {
+                try { row.recycle() } catch (e: Exception) {}
+            }
+        }
+        if (keys.isNotEmpty()) return keys.size
+
+        // ② 没找到行 id 的旧/改版界面：按选中节点所属的可点行分组
+        val ctr = IntArray(1)
+        walkNodes(root, 0, ctr) { node, _ ->
+            if (node.isSelected || node.isChecked) keys.add(selectionGroupKey(node))
+        }
+        return keys.size
     }
 
     private fun nodeById(root: AccessibilityNodeInfo, id: String): AccessibilityNodeInfo? {
@@ -1131,18 +1305,18 @@ class CuociAccessibilityService : AccessibilityService() {
     /**
      * v3.36 兜底：不认 id，直接数整棵树里处于 selected/checked 的可点节点。
      * 不背单词改版把选项行 id 换掉之后，原来那套按 id 数选中数就永远是 0，导致「选错」从来记不到。
-     * v3.37：同样按父节点去重，避免一行里的容器 + 文字节点各算一次。
+     * v3.37 曾用 immediate parent 去重，但 v3.39 真机证明所有行的 parent 是同一个列表容器，
+     * 会把两行合并成一行；改为 [selectionGroupKey]（选项行/最近可点祖先 + 坐标）分组。
      */
     private fun genericSelectedCount(root: AccessibilityNodeInfo): Int {
-        val rows = HashSet<AccessibilityNodeInfo>()
+        val keys = HashSet<String>()
         val ctr = IntArray(1)
         walkNodes(root, 0, ctr) { node, _ ->
             if ((node.isSelected || node.isChecked) && (node.isClickable || node.childCount > 0)) {
-                val p = try { node.parent } catch (e: Exception) { null }
-                rows.add(p ?: node)
+                keys.add(selectionGroupKey(node))
             }
         }
-        return rows.size
+        return keys.size
     }
 
     /** 整棵树里是否有「可点 + 文字/描述命中关键词」的节点。 */
