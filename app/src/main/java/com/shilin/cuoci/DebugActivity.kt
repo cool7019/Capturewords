@@ -46,6 +46,17 @@ class DebugActivity : AppCompatActivity() {
             }
         }
 
+        findViewById<Button>(R.id.btnSelfCheck).setOnClickListener {
+            val svc = CuociAccessibilityService.instance
+            if (svc == null) {
+                Toast.makeText(this, "服务还没连上，先去开启无障碍", Toast.LENGTH_SHORT).show()
+            } else {
+                svc.selfCheck()
+                refresh()
+                Toast.makeText(this, "自检写进日志了，往上翻找 [SELF]", Toast.LENGTH_SHORT).show()
+            }
+        }
+
         findViewById<Button>(R.id.btnClear).setOnClickListener {
             LogStore.clear()
             lastShown = ""

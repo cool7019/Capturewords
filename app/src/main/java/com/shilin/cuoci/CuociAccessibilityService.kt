@@ -30,6 +30,12 @@ class CuociAccessibilityService : AccessibilityService() {
         /** 纯英文单词（允许撇号/连字符），用于兜底收词和窗口打分 */
         private val WORD_RE = Regex("^[A-Za-z][A-Za-z'\\-]{1,30}$")
 
+        /** v3.36 兜底用：详情页「下一词」类按钮的文案（id 对不上时按文字认页型） */
+        private val NEXT_TEXTS = listOf("下一个", "下一词", "下个词", "继续", "返回", "下一题")
+
+        /** v3.36 兜底用：「认识 / 已掌握」的勾选态文字或描述 */
+        private val TICK_TEXTS = listOf("已完成", "已掌握", "已认识", "已完成学习", "✓", "√")
+
         @Volatile
         var instance: CuociAccessibilityService? = null
             private set
@@ -489,10 +495,19 @@ class CuociAccessibilityService : AccessibilityService() {
                 ProgressSync.scan(this, listOf(learnStatus))
             } catch (e: Exception) {
             }
-            val hasOptions = nodeById(root, "ll_selectItem_1") != null
-            val selCount = countSelectedRows(root)
-            val hasNext = nodeById(root, "bt_nextWord") != null
-            val hasTick = nodeById(root, "word_finish_tick") != null
+            val hasOptions = nodeById(root, "ll_selectItem_1") != null ||
+                anyById(root, "tv_selectItem") || anyById(root, "ll_selectItem")
+            // 选中数：先按原来那套 id 数；id 全都对不上（不背单词改版后常见）就退化为
+            // 「整棵树里处于 selected/checked 的可点节点」，否则一版改了 id 就永远记不到词。
+            val selCount = run {
+                val byId = countSelectedRows(root)
+                if (byId > 0) byId else genericSelectedCount(root)
+            }
+            val hasNext = nodeById(root, "bt_nextWord") != null ||
+                existsClickableTextLike(root, NEXT_TEXTS)
+            // 绿勾 = 认定为「认识」；id 没了就按文字/描述兜（勾、完成、已掌握）
+            val hasTick = nodeById(root, "word_finish_tick") != null ||
+                existsTextLike(root, TICK_TEXTS)
 
             logSig(
                 "词=" + word + " 选项=" + (if (hasOptions) "Y" else "N") +
@@ -836,23 +851,26 @@ class CuociAccessibilityService : AccessibilityService() {
         val active = try { rootInActiveWindow } catch (e: Exception) { null }
         var index = 0
         if (active != null) {
-            if (active.packageName?.toString() == TARGET_PKG) {
-                LogStore.add("TREE", "===== 窗口#${index}（活动窗口）=====")
-                walk(active, 0, intArrayOf(0))
-                seen.add(active)
-                index++
-            } else {
-                active.recycle()
-            }
+            // v3.36：非目标包的窗口也转储（标出包名），否则界面对不上时看不到真正的那一层
+            LogStore.add(
+                "TREE",
+                "===== 窗口#" + index + "（活动窗口 pkg=" + (active.packageName?.toString() ?: "?") + "）====="
+            )
+            walk(active, 0, intArrayOf(0))
+            seen.add(active)
+            index++
         }
         try {
             for (w in windows) {
                 val r = w.root ?: continue
-                if (r.packageName?.toString() != TARGET_PKG || seen.contains(r)) {
+                if (seen.contains(r)) {
                     r.recycle()
                     continue
                 }
-                LogStore.add("TREE", "===== 窗口#${index} =====")
+                LogStore.add(
+                    "TREE",
+                    "===== 窗口#" + index + " pkg=" + (r.packageName?.toString() ?: "?") + " ====="
+                )
                 walk(r, 0, intArrayOf(0))
                 seen.add(r)
                 index++
@@ -908,8 +926,58 @@ class CuociAccessibilityService : AccessibilityService() {
 
     // ======== 下面是调试用（只在「调试日志」页手动触发，不参与自动判定） ========
 
+    /**
+     * 抓词自检（v3.36）：把「现在这一帧到底被认成什么页、哪些 id 命中了、词读到了没有」一次写进日志。
+     * 用户答错了却没记上时，先看这段就能分清是不背单词改版改掉了 id（全 N），还是页型没切到。
+     */
+    fun selfCheck() {
+        val root = try { rootInActiveWindow } catch (e: Exception) { null }
+        if (root == null) {
+            LogStore.add("SELF", "自检：root=null（前台窗口读不到，可能被弹窗接管或没开无障碍）")
+            return
+        }
+        try {
+            val pkg = root.packageName?.toString() ?: "-"
+            val rawWord = textOfId(root, "tv_word")
+            val fallbackWord = normWord(pickDetailWord(root))
+            val word = normWord(if (rawWord.isNotEmpty()) rawWord else fallbackWord)
+            val byIdOptions = nodeById(root, "ll_selectItem_1") != null || anyById(root, "tv_selectItem") || anyById(root, "ll_selectItem")
+            val byIdSel = countSelectedRows(root)
+            val genericSel = genericSelectedCount(root)
+            val byIdNext = nodeById(root, "bt_nextWord") != null
+            val textNext = existsClickableTextLike(root, NEXT_TEXTS)
+            val byIdTick = nodeById(root, "word_finish_tick") != null
+            val textTick = existsTextLike(root, TICK_TEXTS)
+            val meaning = pickMeaning(root)
+
+            val pageType = when {
+                byIdOptions || genericSel > 0 -> "选项页（选择题）"
+                byIdNext || textNext -> "详情页（释义/操作）"
+                else -> "未识别"
+            }
+            val sb = StringBuilder()
+            sb.append("包名=").append(pkg)
+            sb.append(" 页型=").append(pageType)
+            sb.append(" 词=").append(if (word.isEmpty()) "（读不到）" else word)
+            sb.append(" 释义=").append(if (meaning.isEmpty()) "（空）" else cut(meaning, 16))
+            sb.append("\n  id 命中：tv_word=").append(rawWord.isNotEmpty())
+            sb.append(" 选项行=").append(byIdOptions)
+            sb.append(" bt_nextWord=").append(byIdNext)
+            sb.append(" word_finish_tick=").append(byIdTick)
+            sb.append("\n  兜底命中：文字下一词=").append(textNext)
+            sb.append(" 文字勾选=").append(textTick)
+            sb.append(" 描述词=").append(fallbackWord.isNotEmpty())
+            sb.append("\n  选中数：按id=").append(byIdSel).append(" 通用=").append(genericSel)
+            sb.append(" → 判定「选错」需要 ≥2")
+            LogStore.add("SELF", sb.toString())
+        } catch (e: Exception) {
+            LogStore.add("SELF", "自检异常：" + e.message)
+        } finally {
+            root.recycle()
+        }
+    }
+
     fun dumpToLog() {
-        // 手动抓屏：枚举全部目标窗口（弹窗/菜单之外的应用窗口也一并转储），便于判断词行有没有暴露无障碍节点
         val best = pickTargetRoot()
         if (best == null) {
             LogStore.add("DUMP", "拿不到界面（root=null，窗口枚举里也没有目标应用）")
@@ -1015,6 +1083,54 @@ class CuociAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** v3.36：只管「有没有」，不持有节点（避免调用方忘记 recycle）。 */
+    private fun anyById(root: AccessibilityNodeInfo, id: String): Boolean {
+        return try {
+            val list = root.findAccessibilityNodeInfosByViewId(TARGET_PKG + ":id/" + id)
+            !list.isNullOrEmpty()
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * v3.36 兜底：不认 id，直接数整棵树里处于 selected/checked 的可点节点。
+     * 不背单词改版把选项行 id 换掉之后，原来那套按 id 数选中数就永远是 0，导致「选错」从来记不到。
+     */
+    private fun genericSelectedCount(root: AccessibilityNodeInfo): Int {
+        var n = 0
+        val ctr = IntArray(1)
+        walkNodes(root, 0, ctr) { node, _ ->
+            if ((node.isSelected || node.isChecked) && (node.isClickable || node.childCount > 0)) n++
+        }
+        return n
+    }
+
+    /** 整棵树里是否有「可点 + 文字/描述命中关键词」的节点。 */
+    private fun existsClickableTextLike(root: AccessibilityNodeInfo, keys: List<String>): Boolean {
+        var hit = false
+        val ctr = IntArray(1)
+        walkNodes(root, 0, ctr) { node, t ->
+            if (hit) return@walkNodes
+            if (!node.isClickable) return@walkNodes
+            val d = node.contentDescription?.toString() ?: ""
+            if (keys.any { t.contains(it) || d.contains(it) }) hit = true
+        }
+        return hit
+    }
+
+    /** 整棵树里是否有文字/描述命中关键词的节点（不要求可点）。 */
+    private fun existsTextLike(root: AccessibilityNodeInfo, keys: List<String>): Boolean {
+        var hit = false
+        val ctr = IntArray(1)
+        walkNodes(root, 0, ctr) { node, t ->
+            if (hit) return@walkNodes
+            val d = node.contentDescription?.toString() ?: ""
+            if (keys.any { t.contains(it) || d.contains(it) }) hit = true
+        }
+        return hit
+    }
+
     private fun textOfId(root: AccessibilityNodeInfo, id: String): String {
         val n = nodeById(root, id) ?: return ""
         return n.text?.toString()?.trim() ?: ""
@@ -1084,19 +1200,19 @@ class CuociAccessibilityService : AccessibilityService() {
     }
 
     private fun walk(n: AccessibilityNodeInfo, depth: Int, counter: IntArray) {
-        if (depth > 24 || counter[0] > 200) return
+        if (depth > 40 || counter[0] > 600) return
         counter[0]++
 
         val t = n.text?.toString()?.trim() ?: ""
         val d = n.contentDescription?.toString()?.trim() ?: ""
         if (t.isNotEmpty() || d.isNotEmpty() || n.isClickable) {
             val sb = StringBuilder()
-            for (i in 0 until depth) sb.append("  ")
+            for (i in 0 until depth.coerceAtMost(24)) sb.append("  ")
             sb.append(shortClass(n.className))
             val id = n.viewIdResourceName
             if (!id.isNullOrEmpty()) sb.append(" #").append(id.substringAfterLast('/'))
-            if (t.isNotEmpty()) sb.append(" t=\"").append(cut(t, 40)).append('"')
-            if (d.isNotEmpty()) sb.append(" d=\"").append(cut(d, 40)).append('"')
+            if (t.isNotEmpty()) sb.append(" t=\"").append(cut(t, 60)).append('"')
+            if (d.isNotEmpty()) sb.append(" d=\"").append(cut(d, 60)).append('"')
             val r = Rect()
             n.getBoundsInScreen(r)
             sb.append(" @").append(r.top)

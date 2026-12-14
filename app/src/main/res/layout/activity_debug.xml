@@ -32,6 +32,13 @@
             android:text="复制日志" />
     </LinearLayout>
 
+    <Button
+        android:id="@+id/btnSelfCheck"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="抓词自检（在不背单词答题页点这个）" />
+
     <ScrollView
         android:id="@+id/scrollLog"
         android:layout_width="match_parent"
