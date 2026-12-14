@@ -79,10 +79,22 @@ class StatisticsActivity : AppCompatActivity() {
             h.records == 0 -> "记录文件里 0 条（若单词本页面也空，就是文件没读到）"
             else -> "正常"
         }
+        // v3.35：把两个词池、监听绑定状态、样例词摊开，一次分清是「文件坏了 / 口径不同 / 服务没绑上 / 控件没认出来」
+        val dict = WordStore.dictCount()
+        val wrong = WordStore.wrongCount()
+        val svc = when (ServiceHealth.state(this)) {
+            ServiceHealth.OK -> "监听中"
+            ServiceHealth.DEAD -> "监听已断开"
+            else -> "无障碍未开启"
+        }
+        val samples = WordStore.allStats().take(3).joinToString("、") { it.word }
         findViewById<TextView>(R.id.tvDataHealth).text = buildString {
             append("数据自检：").append(state).append("\n")
             append("错词记录 ").append(h.records).append(" 条 · 去重 ").append(h.unique)
             append(" 词 · 今日 ").append(h.today).append(" 条 · 文件 ").append(h.fileBytes / 1024).append(" KB\n")
+            append("词池：错词本 ").append(wrong).append(" 词 / 单词本 ").append(dict).append(" 词\n")
+            append("监听：").append(svc).append(" · 样例：")
+            append(if (samples.isEmpty()) "（无）" else samples).append("\n")
             append("复习进度 ").append(rvWords).append(" 词（已掌握 ").append(rvMastered)
             append("）· 复习答「不认识」累计 ").append(rvFails).append(" 次")
         }

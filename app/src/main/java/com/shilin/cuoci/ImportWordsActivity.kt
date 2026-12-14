@@ -61,6 +61,8 @@ class ImportWordsActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         SkinManager.apply(this, true)
         super.onCreate(savedInstanceState)
+        WordStore.init(this)
+        ReviewStore.init(this)
         targetDay = DayUtil.todayKey()
 
         val scroll = ScrollView(this)

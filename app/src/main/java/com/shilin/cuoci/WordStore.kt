@@ -684,7 +684,13 @@ object WordStore {
      */
     private fun save() {
         version++
-        val f = file() ?: return
+        val f = file()
+        if (f == null) {
+            // v3.35：以前这里直接 return，写入只落在内存、重启即丢，界面还看不出问题。
+            // 现在把它显式记进日志，配合统计页自检一眼定位是「没初始化」还是「文件坏了」。
+            LogStore.add("STORE", "保存被跳过：WordStore 尚未 init，本次改动只在内存里，重启后丢失")
+            return
+        }
         try {
             val root = JSONObject()
             for ((day, list) in data) {
